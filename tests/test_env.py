@@ -115,3 +115,16 @@ def test_same_opponents_seats_copies_of_one_member():
     assert all(table.slots[0] is table.slots[1] for table in env.tables)
     env = VectorEnv(n_tables=40, opponents="pool,families", seed=0, same_opponents=0.0)
     assert sum(table.slots[0] is table.slots[1] for table in env.tables) < 20
+
+
+def test_the_learner_is_tracked_in_the_table_hud():
+    env = VectorEnv(n_tables=8, opponents="callstation", seed=0, table_deals=50)
+    rng = np.random.default_rng(0)
+    for _ in range(30):
+        batch = env.observe()
+        env.step(random_legal_heads(batch["masks"], rng))
+    learner_id = 2  # ids 0..n-2 are opponent slots
+    for table in env.tables:
+        assert table.state.hud[table.seat] is table.hud.stats[learner_id]
+    assert sum(table.hud.stats[learner_id].counts["deals"] for table in env.tables) > 0
+    assert sum(table.hud.stats[learner_id].counts["vpip"] for table in env.tables) > 0

@@ -240,10 +240,11 @@ def chips_per_deal_duplicate(make_agent, make_opponent, n_decks, rng, n_players=
     the agents use randomness. If `style` (a StyleStats) is given, the agent's decisions are
     recorded in it, and likewise its expected values in `calibration` (a Calibration).
 
-    The opponents keep a HUD (poker.hud) across all the decks, as at a table where the same
-    players sit for a long session: opponent i sits i + 1 seats to the agent's left.
+    Everyone keeps a HUD (poker.hud) on everyone across all the decks, as at a table where the
+    same players sit for a long session: opponent i sits i + 1 seats to the agent's left, and id
+    n_players - 1 is the agent (learned opponents read their stats on it).
     """
-    hud = Hud(range(n_players - 1))
+    hud = Hud(range(n_players))
     per_deck = []
     for _ in range(n_decks):
         deck = rng.sample(FULL_DECK, k=len(FULL_DECK))
@@ -261,9 +262,10 @@ def chips_per_deal_duplicate(make_agent, make_opponent, n_decks, rng, n_players=
                     if calibration is not None:
                         calibration.record_decision(state, getattr(players[seat], "agent", players[seat]))
 
-            opponent_seats = {i: (agent_seat + 1 + i) % n_players for i in range(n_players - 1)}
+            seat_of = {i: (agent_seat + 1 + i) % n_players for i in range(n_players - 1)}
+            seat_of[n_players - 1] = agent_seat
             chip_changes, final_state = play_one_deal(players, deck, initial_wealth, dealer, on_decision,
-                                                      hud=hud.by_seat(opponent_seats))
+                                                      hud=hud.by_seat(seat_of))
             if style is not None:
                 style.record_deal_end(final_state, agent_seat)
             if calibration is not None:

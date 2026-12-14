@@ -128,3 +128,17 @@ def test_model_agents_get_a_q_bias_report(tmp_path):
     assert "Q bias" in "\n".join(format_report(report))
     scripted = run_benchmark("tag", opponents=["callstation"], n_decks=3, fingerprint=False)
     assert "q_bias" not in scripted["opponents"]["callstation"]
+
+
+def test_every_seat_has_a_hud_so_learned_opponents_get_reads_on_the_agent():
+    from poker.baseline_agents import CallStationAgent
+
+    seen = []
+
+    class Spy(CallStationAgent):
+        def get_action(self, game_state, proba_random_action=0.0):
+            seen.append(sorted(game_state.hud))
+            return super().get_action(game_state)
+
+    chips_per_deal_duplicate(lambda seat: Spy(seat), lambda seat: CallStationAgent(seat), 3, random.Random(0))
+    assert seen and all(seats == [0, 1, 2] for seats in seen)

@@ -101,6 +101,14 @@
   3. **Make `jam` a training opponent and pick a new held-out reference**, or keep `jam` held out and add a fifth held-out bot.
   4. **Self-play with the HUD.** The league was tried without it. With a HUD, the snapshots become distinguishable opponents.
 
+- **Dec 14 (later): why MaxRaise still wins** (`poker/qcheck.py`: Q values vs exact rollouts against card-blind bots, 3 seeds of the best setup, 600 spots × 200 rollouts):
+  - **Preflop values are about right** (bias +0.2 to +0.6 BB, one-step regret about 0.1 BB). Folding medium hands is correct *given the agent's own postflop play*: calling hands with 0.35–0.40 equity and then following it is worth about −0.7 BB, close to folding (−0.9).
+  - **The loss is postflop.** From the same calls, always putting in the max afterwards is worth +1.0 BB (0.35–0.40 equity) and +2.6 BB (0.40–0.50 equity).
+  - **On the river against maniacs, the network can't rank hands.** The correlation between the network's call − fold and the true call − fold is about 0 (0.06, −0.13, −0.01). River values are overestimated by +1.9 to +2.7 BB. The river has no bootstrapping, so this is missing hand-strength information, not TD bias. Against CallStation the same correlation is 0.72.
+  - **Mixed Monte Carlo targets (`--mc-mix 0.5`) hurt.** Panel +1.13 ± 0.08 vs +1.72; MaxRaise −0.88 vs −0.31; held-out −0.01 vs +0.31. This is consistent with bootstrapping not being the problem.
+  - **Exploitability probe.** Fresh learners trained against 2× the best model beat it by +0.20 ± 0.08 chips/deal (3 seeds), with a loose-passive style (VPIP 0.69, PFR 0.12). No scripted bot beats 2× the best model (`jam` −0.01, `lag` +0.03).
+  - **Next, running:** features version 3 adds equity and hand strength against random hands (`poker/hand_strength.py`), on the best setup (`td_hud_same_hs`, 3 seeds).
+
 The trainer writes its output through `poker.runs.RunLogger`, and its periodic evaluations through `poker.benchmark.run_benchmark` with a fixed seed, so they are paired across checkpoints and runs.
 
 ## Why

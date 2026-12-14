@@ -29,7 +29,8 @@ from poker.benchmark import DEFAULT_PANEL, SeatedAgent, agent_factory
 from poker.bot_families import FAMILIES
 from poker.cards import FULL_DECK
 from poker.config import MAX_INITIAL_WEALTH, MIN_INITIAL_WEALTH
-from poker.features import N_FEATURES, encode
+from poker.features import N_FEATURES, encode, strength_spot
+from poker.hand_strength import prefetch
 from poker.hud import Hud
 from poker.state import State
 
@@ -84,13 +85,15 @@ class Table:
         return self.state.n_deals > 1 or self.state.terminal
 
     def _new_opponents(self):
-        """Draw this table's opponents (one per slot) and start a fresh HUD on them."""
+        """Draw this table's opponents (one per slot) and start a fresh HUD on everyone at the table."""
         if self.rng.random() < self.same_opponents:
             # Note: every opponent is the same member (same bot, same family parameters), as in the benchmark
             self.slots = [self.rng.choices(self.samplers, self.weights)[0]()] * (self.n_players - 1)
         else:
             self.slots = [self.rng.choices(self.samplers, self.weights)[0]() for _ in range(self.n_players - 1)]
-        self.hud = Hud(range(self.n_players - 1))
+        # Note: ids 0..n-2 are the opponent slots and n-1 is the learner. The learner's features only
+        #  read its opponents' stats, but opponents that are learned models read theirs on the learner
+        self.hud = Hud(range(self.n_players))
         # Note: a geometric number of deals with mean table_deals (exactly 1 when table_deals <= 1)
         self.deals_left = 1
         if self.table_deals > 1:
@@ -114,7 +117,7 @@ class Table:
                 n_players=self.n_players, initial_wealth=self.stacks, initial_dealer=self.rng.randrange(self.n_players),
                 deck=self.rng.sample(FULL_DECK, k=len(FULL_DECK)),
             )
-            self.state.hud = self.hud.by_seat(dict(enumerate(opponent_seats)))
+            self.state.hud = self.hud.by_seat({**dict(enumerate(opponent_seats)), self.n_players - 1: self.seat})
             self._play_opponents()
             if not self.deal_is_over():
                 return
@@ -138,7 +141,9 @@ class Table:
         """Apply the learner's head; returns the deal's reward (big blinds) if it ended, else None."""
         state = self.state
         assert legal_mask(state)[head], f"illegal head {head}"
-        state.update(game_action(head, state.minimum_legal_bet()))
+        action = game_action(head, state.minimum_legal_bet())
+        Hud.record_decision(state, action)
+        state.update(action)
         self._play_opponents()
         if self.deal_is_over():
             self._end_deal()
@@ -184,6 +189,8 @@ class VectorEnv:
         features = np.zeros((self.n_tables, N_FEATURES), dtype=np.float32)
         masks = np.zeros((self.n_tables, N_HEADS), dtype=bool)
         fold_values = np.zeros(self.n_tables, dtype=np.float32)
+        # Note: the hand-strength features of all tables in one batch (much faster than one by one)
+        prefetch([spot for spot in (strength_spot(table.state, table.seat) for table in self.tables) if spot])
         for i, table in enumerate(self.tables):
             encode(table.state, table.seat, out=features[i])
             masks[i] = legal_mask(table.state)

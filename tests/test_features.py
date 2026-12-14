@@ -20,12 +20,27 @@ def opponent_block(features, i):
 
 
 def test_layout():
-    assert N_FEATURES == len(FEATURE_NAMES) == 202
+    assert N_FEATURES == len(FEATURE_NAMES) == 204
     assert len(set(FEATURE_NAMES)) == N_FEATURES
-    # Each version appends: version 1 is the first 172 features, version 2 adds the HUD blocks
-    assert FEATURES_BY_VERSION == {1: 172, 2: 202}
+    # Each version appends: version 1 is the first 172 features, version 2 adds the HUD blocks,
+    # version 3 the hand strength against random hands
+    assert FEATURES_BY_VERSION == {1: 172, 2: 202, 3: 204}
     assert all("_hud_" not in name for name in FEATURE_NAMES[:172])
-    assert all("_hud_" in name for name in FEATURE_NAMES[172:])
+    assert all("_hud_" in name for name in FEATURE_NAMES[172:202])
+    assert FEATURE_NAMES[202:] == ["equity_vs_random", "hand_strength_now"]
+
+
+def test_hand_strength_features_by_street():
+    state = State(n_players=3, initial_wealth=100, initial_dealer=0, deck=stacked_deck(
+        [parse_cards("As Ad"), parse_cards("Kc Kd"), parse_cards("7h 2c")], parse_cards("Ah Js 3d")))
+    seat = state.current_player
+    preflop = encode(state, seat)
+    assert preflop[OFFSETS["equity_vs_random"]] == preflop[OFFSETS["preflop_equity"]]
+    assert preflop[OFFSETS["hand_strength_now"]] == pytest.approx(preflop_equity(state.hole_cards[seat], n_opponents=1))
+    while state.public_cards == []:
+        state.update(min(a for a in state.legal_actions() if a >= 0))
+    flop = encode(state, seat)
+    assert 0.0 <= flop[OFFSETS["equity_vs_random"]] <= 1.0 and 0.0 <= flop[OFFSETS["hand_strength_now"]] <= 1.0
 
 
 def hud_block(features, i):
