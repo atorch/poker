@@ -1,6 +1,6 @@
 # Ticket: Redesign the learner
 
-**Status:** step 1 (measurement harness) and M0 (plumbing) done; M1: 6 of 7 criteria met consistently, MaxRaise remaining · **Context:** `LAY_OF_THE_LAND.md` §0, §3 (Learner) and §4B
+**Status:** step 1 (measurement harness) and M0 (plumbing) done; generalization step done (held-out bots, bot families, HUD); M1: 6 of 7 criteria met consistently, MaxRaise remaining (best −0.31, bar +0.5) · **Context:** `LAY_OF_THE_LAND.md` §0, §3 (Learner) and §4B
 
 **Progress.**
 - **Step 1, the measuring stick:**
@@ -54,6 +54,52 @@
      - **Diagnostic:** make this calibration check a standard benchmark report (bias by street, per opponent).
   4. **Self-play (phase B):** a league of frozen checkpoints plus the bot families, then possibly NFSP.
   5. **Only then, opponent statistics across deals (HUD)**, evaluated on held-out bots to catch over-exploitation.
+
+- **Dec 14: all five steps tried.** Results are below; the code is described in the README.
+
+  Setup:
+  - 1M decisions, TD targets, chips per deal against 2× each bot.
+  - Mean ± sd over 3 seeds; final evals at 1000 paired decks.
+  - "Panel" is the 7 M1 bots. "Held-out" is the 4 bots never trained against (`jam`, `aggro-half`, `lag`, `rock`).
+  - "Families" adds the 3 parameterized families to the pool.
+  - "HUD" means tables keep their opponents for a geometric number of deals (mean 30), and the features carry per-opponent HUD statistics.
+  - The `consistent` bot was fixed (it now commits to folding once per deal), so that column differs from the Oct 3 table.
+
+  | Training | maxraise | callstation | tag | tag-calldown | jam | panel | held-out | M1 |
+  |---|---|---|---|---|---|---|---|---|
+  | Pool (the Oct 3 setup, re-run) | −0.96 ± 0.42 | +1.21 | +0.28 | +0.30 | −0.79 | +0.82 ± 0.07 | −0.08 ± 0.12 | 5–6/7 |
+  | Pool, Double DQN | −0.91 ± 0.11 | +1.22 | +0.34 | +0.34 | −0.44 | +0.84 ± 0.04 | +0.04 ± 0.07 | 6/7 |
+  | Pool + families | −0.90 ± 0.32 | +1.15 | +0.15 | +0.16 | −0.35 | +0.87 ± 0.05 | +0.06 ± 0.13 | 4–5/7 |
+  | Pool + families + league | −0.93 ± 0.35 | +1.09 | +0.17 | +0.22 | −0.51 | +0.58 ± 0.07 | −0.02 ± 0.13 | 4/7 |
+  | Pool + families, **HUD** | −0.45 ± 0.26 | +1.63 | +0.93 | +0.59 | −0.51 | +1.46 ± 0.19 | +0.24 ± 0.07 | 6/7 |
+  | HUD, MaxRaise and aggro family weighted 3× | −0.35 ± 0.05 | +1.52 | +0.85 | +0.25 | −0.55 | +1.41 ± 0.03 | +0.26 ± 0.03 | 5–6/7 |
+  | **HUD, half the tables seat two copies of one bot** | −0.31 ± 0.08 | +1.54 | +1.04 | +0.72 | −0.25 | **+1.72 ± 0.01** | **+0.31 ± 0.07** | 6/7 |
+  | Same, tables of ~100 deals | −0.33 ± 0.24 | +1.40 | +0.97 | +0.71 | −0.36 | +1.75 ± 0.05 | +0.39 ± 0.06 | 6/7 |
+  | Same, Double DQN | −0.21 ± 0.14 | +1.49 | +0.98 | +0.67 | −0.42 | +1.75 ± 0.03 | +0.36 ± 0.07 | 6/7 |
+  | `jam` (scripted reference: top 60% by preflop equity, then always the max; its held-out mean includes 0 against itself) | +0.92 | +0.72 | +0.46 | −0.24 | 0 | +1.24 | +0.64 | 6/7 |
+
+  - **The held-out gap was large.** The Oct 3 setup scores +0.82 on the panel but −0.08 on held-out bots. It loses to every aggressive one: `jam` −0.79, `lag` −0.42.
+  - **The HUD is the big win, on both panels:**
+    - Panel +0.82 → +1.46 (+1.72 with same-bot tables); held-out −0.08 → +0.24 (+0.31).
+    - `tag` +0.28 → +1.04 and `rock` +0.87 → +1.60: it identifies tight players and steals from them.
+    - On held-out bots it does better too, so it isn't over-exploiting in a way that fails on new opponents.
+  - **Families alone and Double DQN change little.** Double DQN does not fix the Q bias (see below). Longer tables (mean 100 deals, closer to the benchmark's 3000-deal sessions) and Double DQN on top of the best setup are within noise of it.
+  - **The self-play league hurt** (panel +0.58). Its frozen snapshots make a tougher, less exploitable mix, and the agent wins less from weak bots without gaining against strong ones.
+  - **A two-line rule is the reference to beat.** `jam` passes 6 of 7 M1 checks, including MaxRaise at +0.92. The best learned agent beats it on the panel mean, but trails it on held-out bots and loses to it head to head (−0.25).
+  - **MaxRaise is still not beaten** (best −0.31, bar +0.5):
+    - With the HUD, the agent identifies the maniac but plays too tight against it: VPIP 0.25 where `jam` plays 0.62.
+    - It also folds 43% of the time facing a bet, while `jam` never folds after entering.
+    - Weighting maniacs 3× in training didn't change that.
+  - **Q calibration** (new benchmark line: expected minus realized, per street):
+    - The best agent's bias is +0.1 to +0.5 BB preflop and +0.4 to +2.0 BB on later streets, largest against MaxRaise (turn +2.0) and `tag` (turn +1.5).
+    - Double DQN leaves it unchanged. The river has nothing left to bootstrap, so the remaining bias is mostly selection (the chosen action has the largest noisy estimate) and distribution shift, not target overestimation.
+  - **All-in EV rewards didn't help** (tried, not kept). Replacing an all-in deal's result with its expectation over the remaining board cuts reward SD by only 13%. The raise cap means most hands reach the river without anyone being all in, and the speed cost is 2×.
+
+- **Next:**
+  1. **Postflop hand strength.** The features have the made-hand category but no equity after the flop, which is what matters against a maniac (random hands). It needs a fast equity estimate, for example a lookup on the hand class plus board texture, or a small number of rollouts cached per (hole, board).
+  2. **Close the MaxRaise gap.** Compare the agent's postflop calls against `jam`'s never-fold line in the same spots. If equity features don't fix it, try n-step returns.
+  3. **Make `jam` a training opponent and pick a new held-out reference**, or keep `jam` held out and add a fifth held-out bot.
+  4. **Self-play with the HUD.** The league was tried without it. With a HUD, the snapshots become distinguishable opponents.
 
 The trainer writes its output through `poker.runs.RunLogger`, and its periodic evaluations through `poker.benchmark.run_benchmark` with a fixed seed, so they are paired across checkpoints and runs.
 

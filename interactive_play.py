@@ -23,8 +23,9 @@ from poker.actions import game_action
 from poker.benchmark import agent_factory, display_name
 from poker.config import TYPICAL_INITIAL_WEALTH, DEFAULT_ACTIONS, describe_action
 from poker.cards import Card
+from poker.hud import Hud
 
-DEFAULT_MODEL = "models/2026-10-03_td_pool/final.pt"
+DEFAULT_MODEL = "models/2026-12-14_td_hud/final.pt"
 
 
 def describe_policy(seated_agent, state):
@@ -301,6 +302,9 @@ def play_interactive_game(model_path=DEFAULT_MODEL, full_info=False, initial_wea
         initial_dealer=0,
         verbose=False
     )
+    # Note: everyone keeps their seat for the whole game, so one HUD tracks every player across deals
+    #  (models trained with a HUD read it through their features; other agents ignore it)
+    state.hud = Hud(range(n_players)).by_seat({player: player for player in range(n_players)})
 
     # Main game loop
     while not state.terminal:
@@ -345,10 +349,12 @@ def play_interactive_game(model_path=DEFAULT_MODEL, full_info=False, initial_wea
         stage_before_update = state.game_stage
 
         # Update game state
+        Hud.record_decision(state, action)
         state.update(action)
 
         # Check if a deal just completed (n_deals incremented, or the game ended)
         if state.n_deals > deal_before_update or state.terminal:
+            Hud.record_deal_end(state, state.hud)
             # Display showdown result
             display_showdown(state, human_player_index, full_info)
         elif state.game_stage != stage_before_update:

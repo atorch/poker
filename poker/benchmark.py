@@ -19,8 +19,9 @@ Metrics, all from the point of view of the agent being benchmarked:
 4. The M1 acceptance check from TICKET_learner_redesign.md, and a behaviour fingerprint
    from poker.diagnostics (preflop hand selection and a few reference spots).
 
-Agents and opponents are given as specs: a scripted agent name (see SCRIPTED_AGENTS) or the
-path of a saved model (poker.dqn `.pt`, or an old Keras `.h5` / `.weights.h5`).
+Agents and opponents are given as specs: a scripted agent name (see SCRIPTED_AGENTS; the
+default panel is DEFAULT_PANEL, and --opponents held-out adds HELD_OUT_PANEL) or the path of a
+saved model (poker.dqn `.pt`, or an old Keras `.h5` / `.weights.h5`).
 
 Usage:
     uv run python -m poker.benchmark                                     # default model
@@ -43,14 +44,17 @@ from functools import partial
 import numpy as np
 
 from poker.baseline_agents import CallStationAgent, MaxRaiseAgent, TagAgent
+from poker.bot_families import FAMILIES, HELD_OUT_AGENTS, HELD_OUT_PANEL
 from poker.cards import FULL_DECK
 from poker.config import MAX_INITIAL_WEALTH, MIN_INITIAL_WEALTH, TYPICAL_INITIAL_WEALTH
 from poker.consistent_random_agent import ConsistentRandomAgent
+from poker.hud import Hud, StyleStats
 from poker.random_agent import RandomAgent
 from poker.skillful_random_agent import SkillfulRandomAgent
 from poker.state import GameStage, State
 
-SCRIPTED_AGENTS = {
+# The M1 panel: the seven bots the learner has been trained and judged against
+PANEL_AGENTS = {
     "random": RandomAgent,
     "skillful": SkillfulRandomAgent,
     "consistent": ConsistentRandomAgent,
@@ -59,7 +63,15 @@ SCRIPTED_AGENTS = {
     "tag": TagAgent,
     "tag-calldown": partial(TagAgent, fold_postflop=False),
 }
-DEFAULT_PANEL = list(SCRIPTED_AGENTS)
+DEFAULT_PANEL = list(PANEL_AGENTS)
+# Note: every scripted spec: the panel, the held-out bots (never trained against) and the bot
+#  families, which draw new parameters each time they build an agent (poker.bot_families)
+SCRIPTED_AGENTS = {
+    **PANEL_AGENTS,
+    **HELD_OUT_AGENTS,
+    **{name: (lambda player_index=0, sample=sample: sample()(player_index=player_index))
+       for name, sample in FAMILIES.items()},
+}
 DEFAULT_MODEL = "models/player_0_latest.weights.h5"
 
 # M1 acceptance criteria (TICKET_learner_redesign.md), on chips per deal at stacks of 20:
@@ -128,6 +140,28 @@ def agent_factory(spec, temperature=None):
     return lambda seat: SeatedAgent(model_agent, seat)
 
 
+OPPONENT_ALIASES = {"panel": DEFAULT_PANEL, "held-out": HELD_OUT_PANEL}
+
+
+def expand_opponents(specs):
+    """Replace the aliases 'panel' and 'held-out' with their members (order kept, no duplicates)."""
+    expanded = []
+    for spec in specs:
+        for member in OPPONENT_ALIASES.get(spec, [spec]) if isinstance(spec, str) else [spec]:
+            if member not in expanded:
+                expanded.append(member)
+    return expanded
+
+
+def panel_means(report):
+    """{"panel": mean chips/deal over the panel bots, "held_out": ... over the held-out bots} (None if absent)."""
+    means = {}
+    for key, members in [("panel", DEFAULT_PANEL), ("held_out", HELD_OUT_PANEL)]:
+        values = [report["opponents"][name]["chips_per_deal"] for name in members if name in report["opponents"]]
+        means[key] = float(np.mean(values)) if values else None
+    return means
+
+
 def display_name(spec):
     return os.path.basename(spec) if isinstance(spec, str) and spec not in SCRIPTED_AGENTS else str(spec)
 
@@ -144,102 +178,72 @@ def seed_for(seed, *labels):
     return zlib.crc32(":".join(str(part) for part in (seed,) + labels).encode())
 
 
-class StyleStats:
-    """
-    Standard poker style statistics for one player, accumulated over deals:
-    - vpip: fraction of deals where they voluntarily put chips in preflop (call or raise)
-    - pfr: fraction of deals where they raised preflop
-    - afq: postflop aggression frequency, (bets + raises) / (bets + raises + calls + folds)
-    - fold_to_bet: fraction of decisions facing a bet (any street) where they folded
-    - wtsd: fraction of deals where they saw the flop that they took to showdown
-    - wsd: fraction of their showdowns where they won at least a share of the pot
-    """
-
-    KEYS = ["vpip", "pfr", "afq", "fold_to_bet", "wtsd", "wsd"]
-    LABELS = ["VPIP", "PFR", "AFq", "F2B", "WTSD", "W$SD"]
-
-    def __init__(self):
-        self.counts = {name: 0 for name in [
-            "deals", "vpip", "pfr", "postflop_aggressive", "postflop_passive", "faced_bet", "folded_to_bet",
-            "saw_flop", "showdowns", "won_at_showdown",
-        ]}
-        self._start_deal()
-
-    def _start_deal(self):
-        self._vpip = self._pfr = self._folded_preflop = False
-
-    def record_decision(self, state, action):
-        """Call before the action is applied to `state`."""
-        owed = state.minimum_legal_bet()
-        if owed > 0:
-            self.counts["faced_bet"] += 1
-            self.counts["folded_to_bet"] += action < 0
-
-        if state.game_stage == GameStage.PRE_FLOP:
-            self._vpip |= action > 0
-            self._pfr |= action > owed
-            self._folded_preflop |= action < 0
-        elif action > owed:
-            self.counts["postflop_aggressive"] += 1
-        elif action < 0 or (owed > 0 and action == owed):
-            self.counts["postflop_passive"] += 1
-
-    def record_deal_end(self, state, seat):
-        """Call once the deal is over (State keeps the last deal's result in last_deal_*)."""
-        counts = self.counts
-        counts["deals"] += 1
-        counts["vpip"] += self._vpip
-        counts["pfr"] += self._pfr
-        counts["saw_flop"] += len(state.last_deal_public_cards) >= 3 and not self._folded_preflop
-        if not state.last_deal_won_by_fold and seat not in state.last_deal_folded_players:
-            counts["showdowns"] += 1
-            counts["won_at_showdown"] += seat in state.last_deal_winners
-        self._start_deal()
-
-    def summary(self):
-        counts = self.counts
-
-        def ratio(numerator, denominator):
-            return numerator / denominator if denominator else None
-
-        return {
-            "vpip": ratio(counts["vpip"], counts["deals"]),
-            "pfr": ratio(counts["pfr"], counts["deals"]),
-            "afq": ratio(counts["postflop_aggressive"], counts["postflop_aggressive"] + counts["postflop_passive"]),
-            "fold_to_bet": ratio(counts["folded_to_bet"], counts["faced_bet"]),
-            "wtsd": ratio(counts["showdowns"], counts["saw_flop"]),
-            "wsd": ratio(counts["won_at_showdown"], counts["showdowns"]),
-        }
-
-
-def play_one_deal(players, deck, initial_wealth, dealer, on_decision=None):
+def play_one_deal(players, deck, initial_wealth, dealer, on_decision=None, hud=None):
     """
     Play a single deal from fixed stacks.
 
     Returns (each player's chip change, the final State). on_decision(seat, state, action) is
-    called before each action is applied.
+    called before each action is applied. hud ({seat: poker.hud.OpponentStats}) is attached to
+    the state and updated with those seats' actions and the deal's result.
     """
     state = State(
         n_players=len(players), initial_wealth=initial_wealth, initial_dealer=dealer, deck=list(deck)
     )
+    state.hud = hud
     while state.n_deals == 1 and not state.terminal:
         seat = state.current_player
         action = players[seat].get_action(state)
         if on_decision is not None:
             on_decision(seat, state, action)
+        Hud.record_decision(state, action)
         state.update(action)
+    if hud is not None:
+        Hud.record_deal_end(state, hud)
     return [wealth - initial_wealth for wealth in state.wealth], state
 
 
+class Calibration:
+    """
+    For agents that report the value they expect from each decision (poker.dqn.DQNAgent.last_value,
+    the deal's chip change in big blinds), the mean of expected minus realized result by street:
+    positive means the agent overestimates its prospects.
+    """
+
+    def __init__(self):
+        self.totals = {stage.name.lower(): [0, 0.0] for stage in GameStage}
+        self._pending = []
+
+    def record_decision(self, state, agent):
+        value = getattr(agent, "last_value", None)
+        if value is not None:
+            self._pending.append((state.game_stage.name.lower(), value))
+
+    def record_deal_end(self, realized_bb):
+        for street, value in self._pending:
+            self.totals[street][0] += 1
+            self.totals[street][1] += value - realized_bb
+        self._pending = []
+
+    def summary(self):
+        """{street: mean bias in big blinds} (None for streets with no decisions), or None if nothing was recorded."""
+        if not any(n for n, _ in self.totals.values()):
+            return None
+        return {street: (total / n if n else None) for street, (n, total) in self.totals.items()}
+
+
 def chips_per_deal_duplicate(make_agent, make_opponent, n_decks, rng, n_players=3,
-                             initial_wealth=TYPICAL_INITIAL_WEALTH, style=None):
+                             initial_wealth=TYPICAL_INITIAL_WEALTH, style=None, calibration=None):
     """
     Mean chips won per deal by the agent (and its 95% CI), averaging each deck over all agent seats.
 
     Decks and dealers are drawn only from `rng` (a random.Random), so they don't depend on how
     the agents use randomness. If `style` (a StyleStats) is given, the agent's decisions are
-    recorded in it.
+    recorded in it, and likewise its expected values in `calibration` (a Calibration).
+
+    The opponents keep a HUD (poker.hud) across all the decks, as at a table where the same
+    players sit for a long session: opponent i sits i + 1 seats to the agent's left.
     """
+    hud = Hud(range(n_players - 1))
     per_deck = []
     for _ in range(n_decks):
         deck = rng.sample(FULL_DECK, k=len(FULL_DECK))
@@ -251,12 +255,19 @@ def chips_per_deal_duplicate(make_agent, make_opponent, n_decks, rng, n_players=
             ]
 
             def on_decision(seat, state, action, agent_seat=agent_seat):
-                if style is not None and seat == agent_seat:
-                    style.record_decision(state, action)
+                if seat == agent_seat:
+                    if style is not None:
+                        style.record_decision(state, action)
+                    if calibration is not None:
+                        calibration.record_decision(state, getattr(players[seat], "agent", players[seat]))
 
-            chip_changes, final_state = play_one_deal(players, deck, initial_wealth, dealer, on_decision)
+            opponent_seats = {i: (agent_seat + 1 + i) % n_players for i in range(n_players - 1)}
+            chip_changes, final_state = play_one_deal(players, deck, initial_wealth, dealer, on_decision,
+                                                      hud=hud.by_seat(opponent_seats))
             if style is not None:
                 style.record_deal_end(final_state, agent_seat)
+            if calibration is not None:
+                calibration.record_deal_end(chip_changes[agent_seat] / final_state.big_blind)
             results.append(chip_changes[agent_seat])
         per_deck.append(np.mean(results))
     return mean_and_ci(per_deck)
@@ -316,6 +327,7 @@ def run_benchmark(agent, opponents=DEFAULT_PANEL, n_decks=500, n_games=0, seed=0
 def _run_benchmark(agent, opponents, n_decks, n_games, seed, initial_wealth, fingerprint, temperature,
                    agent_name):
     make_agent = agent_factory(agent, temperature=temperature)
+    opponents = expand_opponents(opponents)
     report = {
         "agent": agent_name or display_name(agent),
         "initial_wealth": initial_wealth,
@@ -333,12 +345,14 @@ def _run_benchmark(agent, opponents, n_decks, n_games, seed, initial_wealth, fin
         np.random.seed(seed_for(seed, name, "agents"))
         start = time.time()
 
-        style = StyleStats()
+        style, calibration = StyleStats(), Calibration()
         chips, chips_ci = chips_per_deal_duplicate(
             make_agent, make_opponent, n_decks, random.Random(seed_for(seed, name, "decks")),
-            initial_wealth=initial_wealth, style=style,
+            initial_wealth=initial_wealth, style=style, calibration=calibration,
         )
         result = {"chips_per_deal": chips, "chips_ci": chips_ci, "style": style.summary()}
+        if calibration.summary() is not None:
+            result["q_bias"] = calibration.summary()
         if n_games > 0:
             win_rate, win_ci = bust_out_win_rate(make_agent, make_opponent, n_games)
             result.update(bust_out_win_rate=win_rate, bust_out_ci=win_ci)
@@ -393,6 +407,22 @@ def format_report(report, title=True):
         missing = m1["total"] - m1["checked"]
         lines.append(f"M1: {verdict}, {m1['passed']} of {m1['checked']} criteria met"
                      + (f" ({missing} not run)" if missing else ""))
+    biased = {name: result["q_bias"] for name, result in report["opponents"].items() if result.get("q_bias")}
+    if biased:
+        streets = [stage.name.lower() for stage in GameStage]
+        means = []
+        for street in streets:
+            values = [bias[street] for bias in biased.values() if bias[street] is not None]
+            means.append(f"{street} {np.mean(values):+.2f}" if values else f"{street} -")
+        worst_name, worst_street = max(((name, street) for name, bias in biased.items() for street in streets
+                                        if bias[street] is not None),
+                                       key=lambda item: abs(biased[item[0]][item[1]]))
+        lines.append(f"Q bias (expected - realized, BB), mean over opponents: {', '.join(means)}; "
+                     f"largest: {display_name(worst_name)} {worst_street} {biased[worst_name][worst_street]:+.2f}")
+    means = panel_means(report)
+    if means["held_out"] is not None:
+        panel = f"panel mean {means['panel']:+.2f}, " if means["panel"] is not None else ""
+        lines.append(f"{panel}held-out mean {means['held_out']:+.2f} ({', '.join(HELD_OUT_PANEL)})")
 
     if "fingerprint" in report:
         from poker.diagnostics import format_fingerprint
@@ -401,14 +431,26 @@ def format_report(report, title=True):
     return lines
 
 
+def single_threaded_torch():
+    """
+    Use one torch thread: a benchmark evaluates one feature row at a time, where extra threads only
+    add overhead (and several benchmarks in parallel would oversubscribe the CPU).
+    """
+    import torch
+
+    torch.set_num_threads(1)
+
+
 def main():
+    single_threaded_torch()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--agent", default=DEFAULT_MODEL,
                         help=f"scripted agent name ({', '.join(SCRIPTED_AGENTS)}) or model path")
     parser.add_argument("--temperature", type=float, default=None,
                         help="softmax temperature for model agents (default: greedy for .pt models, 1.0 for old models)")
     parser.add_argument("--opponents", nargs="+", default=DEFAULT_PANEL,
-                        help="scripted agent names and/or model paths")
+                        help="scripted agent names and/or model paths; 'panel' and 'held-out' stand for "
+                             "DEFAULT_PANEL and HELD_OUT_PANEL")
     parser.add_argument("--decks", type=int, default=500, help="decks for the duplicate chips/deal metric")
     parser.add_argument("--games", type=int, default=200, help="games for the bust-out win rate (0 skips it)")
     parser.add_argument("--no-fingerprint", action="store_true", help="skip the behaviour fingerprint")

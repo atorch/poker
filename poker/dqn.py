@@ -11,7 +11,8 @@ A DQN-style learner with one Q output per action head (poker.actions), in big bl
   learner's next decision in the same deal (or to the end of the deal), and
   Learner.expected_sarsa_targets computes reward + E[Q(next)] under the epsilon-greedy policy
   (gamma = 1, a deal is short), with Q from a target network that tracks the online one by
-  Polyak averaging (Learner.soft_update).
+  Polyak averaging (Learner.soft_update); optionally the greedy next head is chosen by the
+  online network instead (Double DQN).
 - DQNAgent plays from a network (benchmark, interactive play). Models are saved as <stem>.pt
   (weights) plus <stem>.json (feature version, heads, layer sizes); load_agent checks the
   config and fails loudly on a mismatch.
@@ -24,7 +25,7 @@ import torch
 from torch import nn
 
 from poker.actions import HEAD_NAMES, N_HEADS, Head, game_action, legal_mask
-from poker.features import FEATURE_VERSION, N_FEATURES, encode
+from poker.features import FEATURES_BY_VERSION, N_FEATURES, encode
 
 LEARNED_HEADS = [head for head in Head if head != Head.FOLD]
 MODEL_FORMAT = "poker-dqn"
@@ -33,6 +34,9 @@ MODEL_FORMAT = "poker-dqn"
 class QNetwork(nn.Module):
     def __init__(self, n_features=N_FEATURES, hidden=(256, 256)):
         super().__init__()
+        # Note: a network trained on an older feature version reads only the leading columns
+        #  (each version appends features), so it can still be fed current feature rows
+        self.n_features = n_features
         layers, size = [], n_features
         for width in hidden:
             layers += [nn.Linear(size, width), nn.ReLU()]
@@ -42,7 +46,7 @@ class QNetwork(nn.Module):
         self.hidden = tuple(hidden)
 
     def forward(self, features):
-        return self.net(features)
+        return self.net(features[:, :self.n_features])
 
     @torch.no_grad()
     def learned_q(self, features):
@@ -222,15 +226,25 @@ class Learner:
         self.optimizer.step()
         return loss.item()
 
-    def expected_sarsa_targets(self, batch, epsilon):
-        """reward + E[Q_target(next)] under epsilon-greedy over the legal next heads (0 if done)."""
+    def expected_sarsa_targets(self, batch, epsilon, double=False):
+        """
+        reward + E[Q_target(next)] under epsilon-greedy over the legal next heads (0 if done).
+
+        double=True picks the greedy next head with the online network and evaluates it with
+        the target network (as in Double DQN), so noise in Q doesn't inflate the target through
+        the max.
+        """
         targets = batch["rewards"].astype(np.float32).copy()
         live = ~batch["dones"]
         if live.any():
-            q = full_q_values(self.target_network.learned_q(batch["next_features"][live]),
-                              batch["next_fold_values"][live], batch["next_masks"][live])
-            legal = batch["next_masks"][live]
-            best = q.max(axis=1)
+            next_features = batch["next_features"][live]
+            fold_values, legal = batch["next_fold_values"][live], batch["next_masks"][live]
+            q = full_q_values(self.target_network.learned_q(next_features), fold_values, legal)
+            if double:
+                greedy = full_q_values(self.network.learned_q(next_features), fold_values, legal).argmax(axis=1)
+                best = q[np.arange(len(q)), greedy]
+            else:
+                best = q.max(axis=1)
             mean = np.where(legal, q, 0.0).sum(axis=1) / legal.sum(axis=1)
             targets[live] += (1 - epsilon) * best + epsilon * mean
         return targets
@@ -243,10 +257,11 @@ class Learner:
 
 
 def model_config(network):
+    version = next(version for version, size in FEATURES_BY_VERSION.items() if size == network.n_features)
     return {
         "format": MODEL_FORMAT,
-        "feature_version": FEATURE_VERSION,
-        "n_features": N_FEATURES,
+        "feature_version": version,
+        "n_features": network.n_features,
         "heads": HEAD_NAMES,
         "learned_heads": [head.name for head in LEARNED_HEADS],
         "hidden": list(network.hidden),
@@ -267,12 +282,16 @@ def load_network(path):
     stem = Path(path).with_suffix("")
     with open(stem.with_suffix(".json")) as f:
         config = json.load(f)
-    expected = model_config(QNetwork(hidden=config.get("hidden", ())))
-    for key in ["format", "feature_version", "n_features", "heads", "learned_heads"]:
+    version = config.get("feature_version")
+    if version not in FEATURES_BY_VERSION:
+        raise ValueError(f"{stem}.pt was saved with feature_version={version!r}, but this code knows versions "
+                         f"{sorted(FEATURES_BY_VERSION)}; the model can't be loaded")
+    expected = model_config(QNetwork(n_features=FEATURES_BY_VERSION[version], hidden=config.get("hidden", ())))
+    for key in ["format", "n_features", "heads", "learned_heads"]:
         if config.get(key) != expected[key]:
             raise ValueError(f"{stem}.pt was saved with {key}={config.get(key)!r}, but this code uses "
                              f"{expected[key]!r}; the model can't be loaded")
-    network = QNetwork(hidden=config["hidden"])
+    network = QNetwork(n_features=config["n_features"], hidden=config["hidden"])
     network.load_state_dict(torch.load(stem.with_suffix(".pt"), weights_only=True))
     network.eval()
     return network
@@ -306,8 +325,12 @@ class DQNAgent:
                 if p > 0}
 
     def get_action(self, game_state, proba_random_action=0.0):
-        probabilities = self.head_probabilities(game_state)
+        values = self.head_values(game_state)
+        probabilities = softmax_policy(values, self.temperature)[0]
         head = int(np.random.choice(N_HEADS, p=probabilities)) if self.temperature > 0 else int(probabilities.argmax())
+        # Note: what the agent expects the deal to be worth after this decision (big blinds), which
+        #  poker.benchmark compares with what actually happened (Q calibration)
+        self.last_value = float(values[head])
         return game_action(head, game_state.minimum_legal_bet())
 
 

@@ -11,6 +11,7 @@ import pytest
 from poker.benchmark import (
     M1_CRITERIA, agent_factory, check_m1, chips_per_deal_duplicate, format_report, run_benchmark,
 )
+from poker.state import GameStage
 
 
 def test_duplicate_dealing_scores_identical_agents_exactly_zero():
@@ -96,3 +97,34 @@ def test_model_spec_plays_from_every_seat():
                            n_decks=5, fingerprint=False)
     assert set(report["opponents"]) == {"callstation", "models/player_0_latest.h5"}
     assert report["agent"] == "player_0_latest.h5"
+
+
+def test_calibration_reports_expected_minus_realized_by_street():
+    from types import SimpleNamespace
+
+    from poker.benchmark import Calibration
+
+    calibration = Calibration()
+    assert calibration.summary() is None
+    preflop = SimpleNamespace(game_stage=GameStage.PRE_FLOP)
+    river = SimpleNamespace(game_stage=GameStage.RIVER)
+    calibration.record_decision(preflop, SimpleNamespace(last_value=2.0))
+    calibration.record_decision(river, SimpleNamespace(last_value=5.0))
+    calibration.record_decision(river, SimpleNamespace())  # agents without values are skipped
+    calibration.record_deal_end(realized_bb=1.0)
+    calibration.record_decision(preflop, SimpleNamespace(last_value=-1.0))
+    calibration.record_deal_end(realized_bb=0.0)
+    summary = calibration.summary()
+    assert summary["pre_flop"] == pytest.approx(0.0)  # (+1 - 1) / 2
+    assert summary["river"] == pytest.approx(4.0) and summary["flop"] is None
+
+
+def test_model_agents_get_a_q_bias_report(tmp_path):
+    from poker.dqn import QNetwork, save_model
+
+    path = save_model(QNetwork(hidden=(8,)), tmp_path / "model")
+    report = run_benchmark(str(path), opponents=["callstation"], n_decks=3, fingerprint=False)
+    assert set(report["opponents"]["callstation"]["q_bias"]) == {"pre_flop", "flop", "turn", "river"}
+    assert "Q bias" in "\n".join(format_report(report))
+    scripted = run_benchmark("tag", opponents=["callstation"], n_decks=3, fingerprint=False)
+    assert "q_bias" not in scripted["opponents"]["callstation"]

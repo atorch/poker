@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from poker.cards import parse_cards, stacked_deck
-from poker.features import FEATURE_NAMES, N_FEATURES, OFFSETS, OPPONENT_FIELDS, describe, encode
+from poker.features import FEATURE_NAMES, FEATURES_BY_VERSION, N_FEATURES, OFFSETS, OPPONENT_FIELDS, describe, encode
+from poker.hud import EMPTY_HUD, HUD_FIELDS
 from poker.preflop_equity import preflop_equity
 from poker.random_agent import RandomAgent
 from poker.state import State
@@ -19,8 +20,58 @@ def opponent_block(features, i):
 
 
 def test_layout():
-    assert N_FEATURES == len(FEATURE_NAMES) == 172
+    assert N_FEATURES == len(FEATURE_NAMES) == 202
     assert len(set(FEATURE_NAMES)) == N_FEATURES
+    # Each version appends: version 1 is the first 172 features, version 2 adds the HUD blocks
+    assert FEATURES_BY_VERSION == {1: 172, 2: 202}
+    assert all("_hud_" not in name for name in FEATURE_NAMES[:172])
+    assert all("_hud_" in name for name in FEATURE_NAMES[172:])
+
+
+def hud_block(features, i):
+    base = OFFSETS[f"opponent{i}_hud_seen"]
+    return features[base:base + len(HUD_FIELDS)]
+
+
+def test_hud_blocks_read_as_unseen_without_a_hud():
+    features = encode(State(n_players=3, initial_wealth=20, initial_dealer=0), seat=0)
+    for i in range(1, 6):
+        assert np.allclose(hud_block(features, i), EMPTY_HUD)
+    assert EMPTY_HUD[0] == 0  # nothing seen
+
+
+def test_hud_blocks_follow_relative_seat_order():
+    from poker.baseline_agents import CallStationAgent, MaxRaiseAgent
+    from poker.hud import Hud
+
+    # Seat 1 is a maniac and seat 2 a calling station; seat 0 (the agent) just checks or calls
+    hud = Hud(["maniac", "station"])
+    players = [CallStationAgent(0), MaxRaiseAgent(1), CallStationAgent(2)]
+    rng = random.Random(0)
+    for _ in range(30):
+        state = State(n_players=3, initial_wealth=20, initial_dealer=rng.randrange(3),
+                      deck=rng.sample(stacked_deck([None] * 3), 52))
+        state.hud = hud.by_seat({"maniac": 1, "station": 2})
+        hud_by_seat = state.hud
+        while state.n_deals == 1 and not state.terminal:
+            action = players[state.current_player].get_action(state)
+            Hud.record_decision(state, action)
+            state.update(action)
+        Hud.record_deal_end(state, hud_by_seat)
+
+    maniac, station = hud.stats["maniac"].features(), hud.stats["station"].features()
+    seen, vpip, pfr, afq = 0, 1, 2, 3
+    assert maniac[seen] == station[seen] == pytest.approx(30 / 50)
+    assert maniac[pfr] > 0.8 and maniac[afq] > 0.8
+    assert station[pfr] < 0.1 and station[afq] < 0.1
+
+    state = State(n_players=3, initial_wealth=20, initial_dealer=0)
+    state.hud = hud.by_seat({"maniac": 1, "station": 2})
+    # From seat 0, opponent 1 is seat 1 (the maniac); from seat 1, opponent 1 is seat 2 (the station)
+    assert np.allclose(hud_block(encode(state, seat=0), 1), maniac)
+    assert np.allclose(hud_block(encode(state, seat=0), 2), station)
+    assert np.allclose(hud_block(encode(state, seat=1), 1), station)
+    assert np.allclose(hud_block(encode(state, seat=1), 2), EMPTY_HUD)  # seat 0 isn't tracked
 
 
 def test_first_to_act_preflop():
