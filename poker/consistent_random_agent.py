@@ -38,6 +38,8 @@ class ConsistentRandomAgent:
     - Sees diverse showdowns (both bluffs and strong hands)
     """
 
+    AGGRESSIVE_WEAK_HAND_FOLD_PROB = 0.60
+
     def __init__(self, player_index=0, actions=None, strategy_probs=None):
         """
         Args:
@@ -62,6 +64,9 @@ class ConsistentRandomAgent:
         # Track current deal's committed strategy
         self.current_deal_number = -1
         self.current_strategy = None  # Will be 'aggressive', 'passive', or 'bluffing'
+        # Under the aggressive strategy, whether a weak hand folds to the first bet it faces
+        # (decided once per deal, like the strategy itself)
+        self.weak_hand_folds = False
 
     def is_strong_hand(self, cards):
         """
@@ -117,6 +122,9 @@ class ConsistentRandomAgent:
                 ['aggressive', 'passive', 'bluffing'],
                 p=self.strategy_probs
             )
+            self.weak_hand_folds = (
+                self.current_strategy == 'aggressive' and np.random.random() < self.AGGRESSIVE_WEAK_HAND_FOLD_PROB
+            )
             self.current_deal_number = game_state.n_deals
 
         # Get legal actions
@@ -135,8 +143,10 @@ class ConsistentRandomAgent:
                 if non_fold_actions:
                     return np.random.choice(non_fold_actions)
             else:
-                # Weak hand: Fold 60% of time, bet 40%
-                if len(legal_actions) > 1 and np.random.random() < 0.60:
+                # Weak hand: in 60% of deals it folds to the first bet it faces, otherwise it never
+                # folds. Deciding once per deal keeps the fold chance from growing with the number
+                # of bets faced.
+                if self.weak_hand_folds:
                     fold_actions = [a for a in legal_actions if a < 0]
                     if fold_actions:
                         return np.random.choice(fold_actions)

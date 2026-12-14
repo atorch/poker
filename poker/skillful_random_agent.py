@@ -10,13 +10,15 @@ class SkillfulRandomAgent:
     Key behavior:
     - For strong hands (pairs of face cards/aces, any hand with ace),
       folds with very low probability (2% instead of uniform random)
-    - For weak hands (everything else), folds 70% of the time immediately
-      (prevents agents from learning to exploit cumulative fold probability)
+    - For weak hands (everything else), folds with probability 70% at each decision
     - Otherwise plays randomly from legal actions
+
+    Fold decisions are sampled independently at every decision, so a weak hand that keeps
+    facing bets folds eventually (1 - 0.3^n after n bets): repeated betting exploits this
+    agent. ConsistentRandomAgent is the variant that commits to its choices once per deal.
 
     Purpose: Prevents catastrophic forgetting during self-play by maintaining
     a signal that strong hands have value. Acts as regularization.
-    Improved to prevent "always bet" exploitation strategies.
     """
 
     def __init__(self, player_index=0, actions=None, strong_hand_fold_prob=0.02, weak_hand_fold_prob=0.70):
@@ -25,7 +27,7 @@ class SkillfulRandomAgent:
             player_index: Index of this player
             actions: Available actions (default: DEFAULT_ACTIONS)
             strong_hand_fold_prob: Probability of folding a strong hand (default 2%, reduced from 5%)
-            weak_hand_fold_prob: Probability of folding weak hands immediately (default 70%, new param)
+            weak_hand_fold_prob: Probability of folding a weak hand at each decision (default 70%)
         """
         if actions is None:
             actions = DEFAULT_ACTIONS
@@ -96,8 +98,7 @@ class SkillfulRandomAgent:
                 return np.random.choice(non_fold_actions)
 
         else:
-            # For weak hands, fold much more aggressively (new: 70% of the time)
-            # This prevents the agent from learning to exploit easy folds over multiple rounds
+            # For weak hands, fold 70% of the time (sampled afresh at each decision)
             if len(legal_actions) > 1 and np.random.random() < self.weak_hand_fold_prob:
                 fold_actions = [a for a in legal_actions if a < 0]
                 if fold_actions:

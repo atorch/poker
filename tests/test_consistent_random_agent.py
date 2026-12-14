@@ -18,7 +18,7 @@ import pytest
 from poker.state import State
 from poker.consistent_random_agent import ConsistentRandomAgent
 from poker.cards import Card, Rank, Suit
-from poker.config import TYPICAL_INITIAL_WEALTH
+from poker.config import DEFAULT_ACTIONS, TYPICAL_INITIAL_WEALTH
 
 
 def test_strong_hand_definition():
@@ -242,27 +242,22 @@ def test_prevents_cumulative_fold_exploitation():
     - Can't increase fold probability by prolonging betting
     - Agent must learn hand evaluation instead
     """
-    # This is tested implicitly by test_strategy_commitment_per_deal
-    # but we document the property explicitly here
-
-    agent = ConsistentRandomAgent(player_index=0)
     state = State(n_players=3, initial_wealth=TYPICAL_INITIAL_WEALTH)
+    state.hole_cards[0] = [Card(Rank.SEVEN, Suit.HEARTS), Card(Rank.TWO, Suit.SPADES)]
+    assert any(a < 0 for a in state.legal_actions(DEFAULT_ACTIONS)), "fold must be legal (facing the big blind)"
 
-    weak_cards = [Card(Rank.SEVEN, Suit.HEARTS), Card(Rank.TWO, Suit.SPADES)]
-    state.hole_cards[0] = weak_cards
+    # The aggressive strategy is the one that sometimes folds weak hands and sometimes plays them
+    agent = ConsistentRandomAgent(player_index=0, strategy_probs=[1.0, 0.0, 0.0])
+    deals_that_fold = 0
+    n_deals = 300
+    for deal_num in range(n_deals):
+        state.n_deals = deal_num
+        # Five decisions facing a bet within the same deal
+        folds = [agent.get_action(state) < 0 for _ in range(5)]
+        # The fold-or-continue choice is made once per deal: no deal mixes the two
+        assert len(set(folds)) == 1, f"deal {deal_num}: fold decisions {folds}"
+        deals_that_fold += folds[0]
 
-    # Simulate 5 sequential actions on same deal
-    actions_taken = []
-    for _ in range(5):
-        action = actions_taken.append(agent.get_action(state))
-
-    # The strategy was committed on first action
-    # All subsequent actions use the SAME committed strategy
-    # Therefore, we can't exploit P(fold after n actions) = 1 - 0.8^n
-
-    # If strategy was passive with weak hand, it folded on first action
-    # If strategy was aggressive/bluffing, it will keep betting regardless of rounds
-
-    # Key insight: The fold probability does NOT increase with more betting rounds
-    # This forces learning agents to learn hand strength, not round maximization
-    pass  # Property tested implicitly above
+    # Both outcomes occur, at about the configured rate (60%; 5 standard errors is about 0.14)
+    fold_rate = deals_that_fold / n_deals
+    assert abs(fold_rate - ConsistentRandomAgent.AGGRESSIVE_WEAK_HAND_FOLD_PROB) < 0.14, fold_rate

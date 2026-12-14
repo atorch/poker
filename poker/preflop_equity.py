@@ -119,7 +119,8 @@ def main():
     args = parser.parse_args()
 
     table = compute_table(args.rollouts, seed=args.seed, processes=args.processes)
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    if os.path.dirname(args.out):
+        os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w") as f:
         json.dump(table, f, indent=1)
     heads_up, three_way = table["equity"]["1"], table["equity"]["2"]
