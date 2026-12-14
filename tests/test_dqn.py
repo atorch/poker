@@ -151,6 +151,16 @@ def test_expected_sarsa_targets():
     uniform = learner.expected_sarsa_targets(batch, epsilon=1.0)
     assert uniform[0] == pytest.approx(q[0, :3].mean())
 
+    # Double DQN: the online network picks the greedy head, the target network values it
+    with torch.no_grad():
+        for parameter in learner.network.parameters():
+            parameter.add_(torch.randn_like(parameter))
+    online = full_q_values(learner.network.learned_q(next_features), batch["next_fold_values"], masks)
+    double = learner.expected_sarsa_targets(batch, epsilon=0.0, double=True)
+    assert double[0] == pytest.approx(q[0, online[0].argmax()])
+    assert double[0] <= greedy[0] + 1e-6
+    assert double[2] == 2.5
+
 
 def test_soft_update_moves_the_target_network():
     learner = Learner(hidden=(8,))
@@ -161,3 +171,23 @@ def test_soft_update_moves_the_target_network():
     learner.soft_update(0.25)
     for old, new, online in zip(before, learner.target_network.parameters(), learner.network.parameters()):
         assert torch.allclose(new, 0.75 * old + 0.25 * online)
+
+
+def test_models_trained_on_older_feature_versions_still_load_and_play(tmp_path):
+    from poker.features import FEATURES_BY_VERSION
+
+    old_size = FEATURES_BY_VERSION[1]
+    torch.manual_seed(0)
+    path = save_model(QNetwork(n_features=old_size, hidden=(8,)), tmp_path / "v1")
+    config = json.loads(path.with_suffix(".json").read_text())
+    assert config["feature_version"] == 1 and config["n_features"] == old_size
+
+    network = load_network(path)
+    rows = np.random.default_rng(0).random((3, N_FEATURES), dtype=np.float32)
+    # The old network reads only the leading columns: what comes after them doesn't matter
+    changed = rows.copy()
+    changed[:, old_size:] += 1.0
+    assert np.allclose(network.learned_q(rows), network.learned_q(changed))
+
+    state = State(n_players=3, initial_wealth=20, initial_dealer=0)
+    assert DQNAgent(network).get_action(state) in state.legal_actions()

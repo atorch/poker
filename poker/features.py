@@ -15,8 +15,16 @@ Everything is from the point of view of `seat` (normally the player to act):
 - one block per opponent in relative seat order (seat + 1, seat + 2, ...), padded to
   MAX_PLAYERS - 1 blocks: present, still in the hand, stack behind, committed this deal and this
   street, raises this street and this deal (over the cap)
+- (version 2) one HUD block per opponent, same order: what earlier deals at this table showed of
+  them (poker.hud.OpponentStats.features: how much has been seen, then VPIP, PFR, postflop
+  aggression, fold-to-bet and the equity of the hands they showed down, shrunk toward priors).
+  Without a HUD (state.hud is None, or the opponent isn't in it) the block reads as an unseen
+  opponent.
 
 Padding to MAX_PLAYERS means 2..MAX_PLAYERS-player games share one layout.
+
+Each version only appends features, so a model trained on version v reads the first
+FEATURES_BY_VERSION[v] columns of the current encoding (poker.dqn does this when loading).
 """
 from functools import lru_cache
 
@@ -24,10 +32,11 @@ import numpy as np
 
 from poker.cards import FULL_DECK, card_index
 from poker.hands import HandCategory, best_hand_strength, hand_category, made_hand_category
+from poker.hud import EMPTY_HUD, HUD_FIELDS
 from poker.preflop_equity import preflop_equity
 from poker.state import GameStage
 
-FEATURE_VERSION = 1
+FEATURE_VERSION = 2
 MAX_PLAYERS = 6
 MONEY_SCALE = 10.0  # in big blinds
 
@@ -46,6 +55,8 @@ LAYOUT = (
     + [("n_players", 1), ("n_active", 1)]
     + [(f"opponent{i + 1}_{field}", 1) for i in range(MAX_PLAYERS - 1) for field in OPPONENT_FIELDS]
 )
+N_FEATURES_V1 = sum(size for _, size in LAYOUT)
+LAYOUT += [(f"opponent{i + 1}_hud_{field}", 1) for i in range(MAX_PLAYERS - 1) for field in HUD_FIELDS]
 
 OFFSETS = {}
 _offset = 0
@@ -53,6 +64,7 @@ for _name, _size in LAYOUT:
     OFFSETS[_name] = _offset
     _offset += _size
 N_FEATURES = _offset
+FEATURES_BY_VERSION = {1: N_FEATURES_V1, 2: N_FEATURES}
 FEATURE_NAMES = [name if size == 1 else f"{name}_{i}" for name, size in LAYOUT for i in range(size)]
 
 
@@ -124,8 +136,14 @@ def encode(state, seat, out=None):
     features[OFFSETS["n_players"]] = n_players / MAX_PLAYERS
     features[OFFSETS["n_active"]] = len(active_players) / MAX_PLAYERS
 
-    for i in range(n_players - 1):
+    hud = state.hud or {}
+    for i in range(MAX_PLAYERS - 1):
+        base = OFFSETS[f"opponent{i + 1}_hud_seen"]
+        if i >= n_players - 1:
+            features[base:base + len(HUD_FIELDS)] = EMPTY_HUD
+            continue
         p = (seat + 1 + i) % n_players
+        features[base:base + len(HUD_FIELDS)] = hud[p].features() if p in hud else EMPTY_HUD
         base = OFFSETS[f"opponent{i + 1}_present"]
         features[base:base + len(OPPONENT_FIELDS)] = [
             1.0,

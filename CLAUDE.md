@@ -36,13 +36,19 @@ uv run python interactive_play.py --full-info  # See opponents' cards
 uv run python -m poker.benchmark
 uv run python -m poker.benchmark --agent tag --decks 5000 --games 0 --json /tmp/tag.json
 
+# Benchmark against the held-out bots (never trained against) as well as the panel
+uv run python -m poker.benchmark --agent runs/<run>/final.pt --opponents panel held-out --games 0
+
 # Train the new DQN learner (TICKET_learner_redesign.md); writes runs/<date>_<name>/
 uv run python -m poker.train_dqn --name mc_callstation --opponents callstation --decisions 400000
+# Panel bots plus bot families, tables that keep opponents ~30 deals (HUD), 3 seeds in parallel
+uv run python -m poker.train_dqn --name hud --opponents pool,families --table-deals 30 --seeds 0,1,2
 
 # Summarize / compare training runs (run directories under runs/)
 uv run python -m poker.runs list
 uv run python -m poker.runs summarize runs/<run>
 uv run python -m poker.runs compare runs/<run_a> runs/<run_b>
+uv run python -m poker.runs eval runs/<run> --opponents panel held-out   # re-benchmark a finished run
 
 # Grid search for hyperparameter tuning
 uv run python grid_search.py --mode medium
@@ -87,7 +93,12 @@ For detailed architecture information, see the README and code comments. Key are
 - New learner (TICKET_learner_redesign.md): `poker/features.py` (state -> features), `poker/actions.py`
   (relative action heads), `poker/env.py` (vectorized single-deal environment), `poker/dqn.py`
   (PyTorch Q-network, Monte-Carlo replay, `DQNAgent`), `poker/train_dqn.py` (training loop)
+- Opponents: `poker/baseline_agents.py` (scripted bots), `poker/bot_families.py` (parameterized
+  training families and the held-out panel), `poker/hud.py` (per-opponent stats across deals,
+  read by the features)
 - Evaluation: `poker/benchmark.py`, `poker/diagnostics.py`, `poker/preflop_equity.py`; runs: `poker/runs.py`
+  - The M1 panel (`DEFAULT_PANEL`) is also what the learner trains on, so always report the
+    held-out panel (`HELD_OUT_PANEL`) next to it
 
 **Key Concepts** (details in code):
 - **Position invariance**: State representation uses relative positioning
@@ -142,7 +153,8 @@ Two model formats coexist while the learner redesign is in progress:
 - **New DQN models (`poker/dqn.py`, PyTorch):** `<stem>.pt` (weights) plus `<stem>.json` (feature
   version, action heads, layer sizes). `load_network` checks the JSON and fails loudly on a mismatch,
   so **bump `FEATURE_VERSION` in `poker/features.py` whenever the encoding changes**. Training runs put
-  them in `runs/<run>/final.pt` and `runs/<run>/checkpoints/`.
+  them in `runs/<run>/final.pt` and `runs/<run>/checkpoints/`. Feature versions only ever append
+  columns, so `load_network` still loads models from older versions (they read the leading columns).
 - **Old models (`poker/agent.py`, Keras 3 / TensorFlow):** `.weights.h5` files in `models/`
   (`Agent.load_model` also reads legacy Keras 2 `.h5` weights). State representation changes
   invalidate them. TensorFlow is only needed for these, until the old learner moves to `archive/`.

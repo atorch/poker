@@ -73,6 +73,15 @@ Tests: 117 → **184 passing** (2 skipped).
 - **Results:** temporal-difference targets (Expected SARSA plus a target network) beat Monte Carlo everywhere. Monte Carlo collapses into folding against MaxRaise. Trained against all seven scripted bots at random, the TD learner **beats 6 of 7 consistently across seeds**: Random +3.1, Skillful +1.5, Consistent +0.6, CallStation +1.3, `tag` +0.35, `tag-calldown` +0.24. MaxRaise is the exception at about −0.9, which looks like an opponent-identification problem.
 - Full table and next options: `TICKET_learner_redesign.md` (Progress).
 
+### Round 4: generalization and opponent modelling (Dec 14)
+
+- **Held-out bots** (`jam`, `aggro-half`, `lag`, `rock`), which the learner never trains against, are now reported next to the M1 panel. The Oct 3 agent scored +0.82 on the panel but −0.08 on the held-out bots.
+- **Parameterized bot families** for training, a self-play league, Double-DQN targets, and **per-opponent HUD features** from tables that keep their opponents across deals.
+- **The HUD made the difference:** panel +1.72 and held-out +0.31 in the best setup.
+- **MaxRaise is still the one M1 miss** (−0.31).
+- A two-line rule (`jam`) wins +0.92 against MaxRaise and is now the reference to beat.
+- Details: `TICKET_learner_redesign.md` (Progress, Dec 14).
+
 ## TL;DR
 
 - **The plumbing works.** 85 tests pass, training runs, interactive play works, and position invariance looks fixed.

@@ -1,6 +1,8 @@
 """
 End-to-end tests for poker.train_dqn: a tiny run writes a complete run directory and a loadable model.
 """
+import pytest
+
 from poker.dqn import load_agent
 from poker.runs import load_run, summarize
 from poker.state import State
@@ -70,3 +72,23 @@ def test_curriculum_switches_opponents(tmp_path):
 def test_tiny_td_training_run(tmp_path):
     run = load_run(train(dict(TINY, targets="td"), name="td_smoke", root=tmp_path, print_fn=lambda line: None))
     assert run["summary"]["status"] == "finished" and all(r["loss"] is not None for r in run["metrics"][1:])
+
+
+def test_opponent_pool_gives_the_league_its_fraction():
+    from poker.train_dqn import opponent_pool
+
+    assert opponent_pool("callstation:2,maxraise:2", [], 0.3) == {"callstation": 2.0, "maxraise": 2.0}
+    pool = opponent_pool("callstation:2,maxraise:2", ["a.pt", "b.pt"], 0.2)
+    league_weight = pool["a.pt"] + pool["b.pt"]
+    assert pool["a.pt"] == pool["b.pt"]
+    assert league_weight / sum(pool.values()) == pytest.approx(0.2)
+
+
+def test_league_adds_frozen_snapshots_as_opponents(tmp_path):
+    config = dict(TINY, opponents="pool,families", league_every=500, league_size=2, double_q=True, eval_every=10**9)
+    run_dir = train(config, name="league", root=tmp_path, print_fn=lambda line: None)
+    run = load_run(run_dir)
+    assert run["summary"]["status"] == "finished"
+    snapshots = sorted((run_dir / "league").glob("*.pt"))
+    assert len(snapshots) == 3  # at 500, 1000 and 1500 decisions
+    load_agent(snapshots[-1])

@@ -90,3 +90,19 @@ def test_compare_groups_seeds(tmp_path, report):
 def test_plot(tmp_path, report):
     path = plot(load_run(write_run(tmp_path, report)))
     assert path.exists() and path.stat().st_size > 1000
+
+
+def test_reevaluate_appends_a_report_for_the_final_model(tmp_path):
+    from poker.dqn import QNetwork, save_model
+    from poker.runs import held_out_score, reevaluate
+
+    with RunLogger("reeval", {}, root=tmp_path, print_fn=lambda line: None) as run:
+        run.log_metrics(100, loss=1.0)
+        save_model(QNetwork(hidden=(8,)), run.dir / "final")
+        run.finish()
+
+    report = reevaluate(run.dir, ["callstation", "jam"], n_decks=2)
+    assert set(report["opponents"]) == {"callstation", "jam"}
+    latest = load_run(run.dir)["evals"][-1]
+    assert latest["step"] == 100 and "reevaluated" in latest
+    assert held_out_score(latest) == report["opponents"]["jam"]["chips_per_deal"]

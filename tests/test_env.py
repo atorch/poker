@@ -46,8 +46,8 @@ def test_observations_and_rewards():
         finished.extend(rewards[done].tolist())
         assert (rewards[~done] == 0).all()
     assert env.deals_finished == len(finished) > 100
-    # A deal can't win or lose more than the deepest stack (35 chips = 17.5 BB)
-    assert max(abs(reward) for reward in finished) <= 17.5
+    # A deal can't lose more than the deepest stack (35 chips = 17.5 BB), nor win more than two of them
+    assert min(finished) >= -17.5 and max(finished) <= 35
 
 
 def test_chips_are_conserved_and_stacks_honored():
@@ -80,3 +80,38 @@ def test_seeded_envs_are_reproducible():
         return total
 
     assert run(3) == run(3)
+
+
+def test_tables_keep_opponents_and_a_hud_across_deals():
+    from poker.hud import EMPTY_HUD
+
+    seen_column = OFFSETS["opponent1_hud_seen"]
+    rng = np.random.default_rng(0)
+
+    # One deal per table: new opponents every deal, so the HUD never has anything to show
+    env = VectorEnv(n_tables=8, opponents="pool,families", seed=0)
+    for _ in range(100):
+        batch = env.observe()
+        assert (batch["features"][:, seen_column] == EMPTY_HUD[0]).all()
+        env.step(random_legal_heads(batch["masks"], rng))
+
+    # Long-lived tables: the same opponent objects' constructors stay, and the HUD fills up
+    env = VectorEnv(n_tables=8, opponents="aggro-family,tag-family", seed=0, table_deals=50)
+    first_slots = [list(table.slots) for table in env.tables]
+    for _ in range(40):  # roughly 15 deals per table
+        batch = env.observe()
+        env.step(random_legal_heads(batch["masks"], rng))
+    kept = sum(table.slots == slots for table, slots in zip(env.tables, first_slots))
+    assert kept >= 4  # most tables still have their first opponents (mean 50 deals)
+    assert (batch["features"][:, seen_column] > 0).mean() > 0.5
+    for table in env.tables:
+        # Each slot's HUD counts every deal it played at this table, skipped ones included
+        deals = [stats.counts["deals"] for stats in table.hud.stats.values()]
+        assert len(set(deals)) == 1
+
+
+def test_same_opponents_seats_copies_of_one_member():
+    env = VectorEnv(n_tables=40, opponents="pool,families", seed=0, same_opponents=1.0)
+    assert all(table.slots[0] is table.slots[1] for table in env.tables)
+    env = VectorEnv(n_tables=40, opponents="pool,families", seed=0, same_opponents=0.0)
+    assert sum(table.slots[0] is table.slots[1] for table in env.tables) < 20

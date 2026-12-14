@@ -30,11 +30,12 @@ import torch
 
 from poker.actions import Head
 from poker.benchmark import DEFAULT_PANEL, SeatedAgent, run_benchmark
+from poker.bot_families import HELD_OUT_PANEL
 from poker.dqn import (
     DealRecorder, DQNAgent, Learner, ReplayBuffer, TransitionBuffer, TransitionRecorder, epsilon_greedy,
     full_q_values, save_model,
 )
-from poker.env import VectorEnv
+from poker.env import VectorEnv, parse_pool
 from poker.runs import RUNS_ROOT, RunLogger
 
 DEFAULTS = {
@@ -46,6 +47,12 @@ DEFAULTS = {
     "learning_rate": 3e-4,
     "targets": "td",  # "td": Expected SARSA with a target network; "mc": regress toward the deal's reward
     "target_tau": 0.01,  # Polyak averaging rate of the target network (td only), per gradient step
+    "double_q": False,  # td only: choose the greedy next head with the online network (Double DQN)
+    # Self-play league: every league_every decisions (0 = off) the current network is frozen and joins
+    #  the opponents; the league_size most recent snapshots together make up league_fraction of draws
+    "league_every": 0,
+    "league_size": 5,
+    "league_fraction": 0.3,
     "batch_size": 256,
     "buffer_size": 100_000,
     "min_buffer": 5_000,
@@ -53,13 +60,15 @@ DEFAULTS = {
     "epsilon_start": 1.0,
     "epsilon_end": 0.05,
     "epsilon_decay_decisions": 300_000,
+    "table_deals": 1,  # mean deals a table keeps its opponents (> 1: the learner's HUD sees them across deals)
+    "same_opponents": 0.0,  # probability that all of a table's opponents are copies of one bot (else drawn per seat)
     "stack_min": 5,
     "stack_max": 35,
     "log_every": 50_000,
     "eval_every": 200_000,
     "eval_decks": 300,
     "final_eval_decks": 1000,
-    "eval_opponents": list(DEFAULT_PANEL),
+    "eval_opponents": list(DEFAULT_PANEL) + list(HELD_OUT_PANEL),
     "eval_seed": 0,
     "max_minutes": None,
     "threads": 2,
@@ -83,6 +92,15 @@ def epsilon_at(config, decisions):
     return config["epsilon_start"] + fraction * (config["epsilon_end"] - config["epsilon_start"])
 
 
+def opponent_pool(opponents, league, league_fraction):
+    """The scripted pool (a parse_pool string) plus the league snapshots, which share league_fraction of the weight."""
+    pool = parse_pool(opponents)
+    if league:
+        each = league_fraction / (1 - league_fraction) * sum(pool.values()) / len(league)
+        pool.update({path: each for path in league})
+    return pool
+
+
 def evaluate(network, config, n_decks, step):
     make_agent = lambda seat: SeatedAgent(DQNAgent(network), seat)
     return run_benchmark(make_agent, opponents=config["eval_opponents"], n_decks=n_decks, n_games=0,
@@ -102,7 +120,8 @@ def train(config, name="dqn", root=RUNS_ROOT, print_fn=None):
     rng = np.random.default_rng(config["seed"])
 
     env = VectorEnv(n_tables=config["tables"], opponents=phases[0][1],
-                    stack_range=(config["stack_min"], config["stack_max"]), seed=config["seed"])
+                    stack_range=(config["stack_min"], config["stack_max"]), seed=config["seed"],
+                    table_deals=config["table_deals"], same_opponents=config["same_opponents"])
     learner = Learner(hidden=config["hidden"], learning_rate=config["learning_rate"])
     use_td = config["targets"] == "td"
     assert config["targets"] in ("mc", "td"), config["targets"]
@@ -118,12 +137,19 @@ def train(config, name="dqn", root=RUNS_ROOT, print_fn=None):
                     "skipped": env.skipped_deals, "deals": env.deals_finished}
         stopped_early = False
         phase = 0
+        league = []
+        next_league = config["league_every"] or float("inf")
 
         while decisions < config["decisions"]:
             if decisions >= phase_ends[phase] and phase + 1 < len(phases):
                 phase += 1
-                env.set_opponents(phases[phase][1])
+                env.set_opponents(opponent_pool(phases[phase][1], league, config["league_fraction"]))
                 run.print(f"phase {phase + 1}/{len(phases)} from step {decisions:,}: opponents {phases[phase][1]}")
+            if decisions >= next_league:
+                next_league += config["league_every"]
+                snapshot = save_model(learner.network, run.dir / "league" / f"step_{decisions:09d}", step=decisions)
+                league = (league + [str(snapshot)])[-config["league_size"]:]
+                env.set_opponents(opponent_pool(phases[phase][1], league, config["league_fraction"]))
             if config["max_minutes"] is not None and time.time() - start > 60 * config["max_minutes"]:
                 stopped_early = True
                 break
@@ -150,7 +176,7 @@ def train(config, name="dqn", root=RUNS_ROOT, print_fn=None):
             while len(buffer) >= config["min_buffer"] and steps < decisions * config["updates_per_decision"]:
                 if use_td:
                     sample = buffer.sample(config["batch_size"], rng)
-                    targets = learner.expected_sarsa_targets(sample, epsilon)
+                    targets = learner.expected_sarsa_targets(sample, epsilon, double=config["double_q"])
                     interval["losses"].append(learner.train_step(sample["features"], sample["heads"], targets))
                     learner.soft_update(config["target_tau"])
                 else:
@@ -239,6 +265,9 @@ def main():
             parser.add_argument(flag, type=float, default=default)
         elif key == "curriculum":
             parser.add_argument(flag, default=default, help='e.g. "200000=callstation;600000=pool"')
+        elif isinstance(default, bool):
+            parser.add_argument(flag, type=lambda text: text.lower() in ("1", "true", "yes"), default=default,
+                                help="true or false")
         else:
             parser.add_argument(flag, type=type(default), default=default)
     args = vars(parser.parse_args())

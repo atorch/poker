@@ -68,6 +68,10 @@ class State:
         self.last_deal_folded_players = []
         self.last_deal_bets_by_player = []
 
+        # Note: optional {seat: poker.hud.OpponentStats} set by the harness running the table:
+        #  what has been seen of those players in earlier deals (learned agents read it as features)
+        self.hud = None
+
         self.initialize_pre_flop(dealer=initial_dealer, deck=deck)
 
         self.terminal = False

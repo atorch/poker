@@ -16,6 +16,7 @@ runs, use the CLI rather than reading the files:
     uv run python -m poker.runs summarize runs/2026-10-03_120000_mc_callstation
     uv run python -m poker.runs compare runs/*_mc_*         # groups runs that differ only by seed
     uv run python -m poker.runs plot runs/2026-10-03_120000_mc_callstation   # writes curves.png
+    uv run python -m poker.runs eval runs/<run> --opponents panel held-out   # re-benchmark final.pt
 """
 import argparse
 import json
@@ -234,9 +235,28 @@ def run_progress(run):
 
 
 def panel_score(report):
-    """Mean chips per deal over the opponents in a benchmark report (one number per eval)."""
+    """
+    Mean chips per deal over the panel bots (poker.benchmark.DEFAULT_PANEL) in a benchmark report,
+    or over all its opponents if none of them is a panel bot (one number per eval).
+    """
+    from poker.benchmark import panel_means
+
+    panel = panel_means(report)["panel"]
+    if panel is not None:
+        return panel
     values = [result["chips_per_deal"] for result in report["opponents"].values()]
     return float(np.mean(values)) if values else None
+
+
+def held_out_score(report):
+    """Mean chips per deal over the held-out bots (poker.bot_families.HELD_OUT_PANEL), or None."""
+    from poker.benchmark import panel_means
+
+    return panel_means(report)["held_out"]
+
+
+def _format_score(value):
+    return "-" if value is None else f"{value:+.2f}"
 
 
 def config_differences(config_record):
@@ -302,6 +322,9 @@ def summarize(run, n_points=5, max_metric_columns=8, include_fingerprint=True):
         if len(run["evals"]) > 1:
             best = max(run["evals"], key=lambda record: (record["m1"]["passed"], panel_score(record)))
             trend = " -> ".join(f"{panel_score(record):+.2f}" for record in _evenly_spaced(run["evals"], n_points))
+            held_out = [held_out_score(record) for record in _evenly_spaced(run["evals"], n_points)]
+            if None not in held_out:
+                trend += f" (held-out {' -> '.join(f'{value:+.2f}' for value in held_out)})"
             lines.append(f"Panel mean chips/deal over {len(run['evals'])} evals: {trend}; "
                          f"best at step {format_number(best['step'])} "
                          f"(M1 {best['m1']['passed']}/{best['m1']['checked']}, {panel_score(best):+.2f})")
@@ -333,7 +356,7 @@ def compare(runs):
     opponents.sort(key=lambda name: DEFAULT_PANEL.index(name) if name in DEFAULT_PANEL else len(DEFAULT_PANEL))
     labels = [display_name(name)[:11] for name in opponents]
 
-    header = ["run", "status", "step", "wall"] + labels + ["M1", "panel"]
+    header = ["run", "status", "step", "wall"] + labels + ["M1", "panel", "held-out"]
     rows = []
     for run in runs:
         step, wall_s = run_progress(run)
@@ -342,9 +365,10 @@ def compare(runs):
             latest = run["evals"][-1]
             row += [f"{latest['opponents'][name]['chips_per_deal']:+.2f}" if name in latest["opponents"] else "-"
                     for name in opponents]
-            row += [f"{latest['m1']['passed']}/{latest['m1']['checked']}", f"{panel_score(latest):+.2f}"]
+            row += [f"{latest['m1']['passed']}/{latest['m1']['checked']}", _format_score(panel_score(latest)),
+                    _format_score(held_out_score(latest))]
         else:
-            row += ["-"] * (len(opponents) + 2)
+            row += ["-"] * (len(opponents) + 3)
         rows.append(row)
 
     groups = {}
@@ -359,8 +383,10 @@ def compare(runs):
         for name in opponents:
             values = [report["opponents"][name]["chips_per_deal"] for report in reports if name in report["opponents"]]
             row.append(f"{np.mean(values):+.2f}±{np.std(values, ddof=1):.2f}" if len(values) > 1 else "-")
-        scores = [panel_score(report) for report in reports]
-        row += ["", f"{np.mean(scores):+.2f}±{np.std(scores, ddof=1):.2f}"]
+        row.append("")
+        for score in (panel_score, held_out_score):
+            scores = [score(report) for report in reports]
+            row.append(f"{np.mean(scores):+.2f}±{np.std(scores, ddof=1):.2f}" if None not in scores else "-")
         rows.append(row)
 
     table = [header] + rows
@@ -383,6 +409,8 @@ def list_runs(root=RUNS_ROOT, limit=15):
         if run["evals"]:
             latest = run["evals"][-1]
             text += f"  M1 {latest['m1']['passed']}/{latest['m1']['checked']}  panel {panel_score(latest):+.2f}"
+            if held_out_score(latest) is not None:
+                text += f"  held-out {held_out_score(latest):+.2f}"
         if run["warnings"]:
             text += f"  {len(run['warnings'])} warnings"
         lines.append(text)
@@ -445,6 +473,26 @@ def plot(run, out=None, max_metrics=6):
     return out
 
 
+def reevaluate(path, opponents, n_decks=1000, seed=0):
+    """
+    Benchmark a finished run's final model again (e.g. against opponents added since it ran) and
+    append the report to its evals.jsonl at the final step, so summarize and compare pick it up.
+    Returns the report.
+    """
+    from poker.benchmark import run_benchmark
+
+    run = load_run(path)
+    model = Path(path) / "final.pt"
+    if not model.exists():
+        raise FileNotFoundError(f"{model} does not exist (is the run finished?)")
+    step, _ = run_progress(run)
+    report = run_benchmark(str(model), opponents=opponents, n_decks=n_decks, n_games=0, seed=seed,
+                           agent_name=f"step {format_number(step)} (re-evaluated)")
+    _append_jsonl(Path(path) / "evals.jsonl", {"step": step, "reevaluated": datetime.now().isoformat(timespec="seconds"),
+                                               **report})
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -464,6 +512,13 @@ def main(argv=None):
     plot_parser.add_argument("run")
     plot_parser.add_argument("--out")
 
+    eval_parser = commands.add_parser("eval", help="benchmark finished runs' final.pt again and append the result")
+    eval_parser.add_argument("runs", nargs="+")
+    eval_parser.add_argument("--opponents", nargs="+", default=["panel", "held-out"],
+                             help="opponent specs; 'panel' and 'held-out' are aliases (default: both)")
+    eval_parser.add_argument("--decks", type=int, default=1000)
+    eval_parser.add_argument("--seed", type=int, default=0)
+
     args = parser.parse_args(argv)
     if args.command == "list":
         print("\n".join(list_runs(args.root, args.limit)))
@@ -476,6 +531,13 @@ def main(argv=None):
         print("\n".join(compare([load_run(path) for path in args.runs])))
     elif args.command == "plot":
         print(plot(load_run(args.run), args.out))
+    elif args.command == "eval":
+        from poker.benchmark import single_threaded_torch
+
+        single_threaded_torch()
+        for path in args.runs:
+            reevaluate(path, args.opponents, n_decks=args.decks, seed=args.seed)
+        print("\n".join(compare([load_run(path) for path in args.runs])))
 
 
 if __name__ == "__main__":
