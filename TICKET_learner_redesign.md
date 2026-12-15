@@ -107,7 +107,39 @@
   - **On the river against maniacs, the network can't rank hands.** The correlation between the network's call − fold and the true call − fold is about 0 (0.06, −0.13, −0.01). River values are overestimated by +1.9 to +2.7 BB. The river has no bootstrapping, so this is missing hand-strength information, not TD bias. Against CallStation the same correlation is 0.72.
   - **Mixed Monte Carlo targets (`--mc-mix 0.5`) hurt.** Panel +1.13 ± 0.08 vs +1.72; MaxRaise −0.88 vs −0.31; held-out −0.01 vs +0.31. This is consistent with bootstrapping not being the problem.
   - **Exploitability probe.** Fresh learners trained against 2× the best model beat it by +0.20 ± 0.08 chips/deal (3 seeds), with a loose-passive style (VPIP 0.69, PFR 0.12). No scripted bot beats 2× the best model (`jam` −0.01, `lag` +0.03).
-  - **Next, running:** features version 3 adds equity and hand strength against random hands (`poker/hand_strength.py`), on the best setup (`td_hud_same_hs`, 3 seeds).
+  - **Hand-strength features (version 3) alone don't close the gap.** These are equity and current strength against random hands (`poker/hand_strength.py`), trained on the best setup (`td_hud_same_hs`, 3 seeds):
+
+    | Features | maxraise | aggro-half | panel | held-out | M1 |
+    |---|---|---|---|---|---|
+    | v2 (HUD) | −0.31 ± 0.08 | +0.20 | +1.72 ± 0.01 | +0.31 ± 0.07 | 6/7 |
+    | v3 (+ hand strength) | −0.34 ± 0.02 | +0.46 | +1.71 ± 0.08 | +0.35 ± 0.05 | 6/7 |
+
+    On the river, the correlation of call − fold with the truth rises only from about 0 to +0.17–0.28. The agent still gets 34–47% of river call/fold decisions against a bet wrong.
+  - **Headroom** (`poker.headroom`: the agent's own preflop play, scripted postflop play, same decks):
+
+    | Postflop play | vs maxraise (v3 / v2 model) | vs tag (v3 / v2 model) |
+    |---|---|---|
+    | learned | −0.19 / −0.26 | +1.25 / +1.19 |
+    | facing a bet, call if equity vs random ≥ pot odds | +0.36 / +0.22 | +0.96 / +0.89 |
+    | always the max | +0.38 / +0.23 | +0.78 / +0.72 |
+
+    A two-line postflop rule is worth about +0.5 against MaxRaise but costs 0.3–0.5 against `tag`. So the agent needs opponent-dependent postflop play. The HUD and the equity features carry the information, but training doesn't use it.
+
+    The rule plus the agent's tight preflop play still falls short of +0.5. `jam` reaches +0.92 by also playing 62% of hands.
+  - **Hypothesis:** postflop spots against maniacs are too rare and too noisy in the training mix.
+  - **More maniacs helps.** v3 on the best setup with maniacs weighted 3× (`pool,families,maxraise:2,aggro-family:2`; `td_hs_maniacs`, 3 seeds):
+    - maxraise −0.05 ± 0.23 (seeds −0.15, −0.20, +0.22), against −0.34 ± 0.02 without the extra weight;
+    - aggro-half +0.67;
+    - panel +1.78 ± 0.06, the best so far;
+    - held-out +0.32 ± 0.08, unchanged;
+    - at some cost against tight bots: rock +1.24 vs +1.58, tag-calldown +0.63 vs +0.77.
+
+    The earlier v2 run with the same weighting (−0.35) used `same_opponents` 0, so it doesn't show whether the hand-strength features are needed for the weighting to help.
+  - **Next:**
+    1. Run v2 with the same weighting and `same_opponents` 0.5, to separate the two effects.
+    2. Try more maniac exposure or a maniac-heavy curriculum phase.
+    3. Widen preflop play against identified maniacs: the headroom rule plus tight preflop play still falls short of +0.5.
+    4. Reduce the variance of maniac pots (bigger batches, or a lower learning rate late in training).
 
 The trainer writes its output through `poker.runs.RunLogger`, and its periodic evaluations through `poker.benchmark.run_benchmark` with a fixed seed, so they are paired across checkpoints and runs.
 

@@ -52,6 +52,8 @@ uv run python -m poker.runs eval runs/<run> --opponents panel held-out   # re-be
 
 # Q-value check: a model's action values vs exact rollouts against card-blind bots (poker/qcheck.py)
 uv run python -m poker.qcheck --agent runs/<run>/final.pt --opponent maxraise --spots 600 --rollouts 200
+# Headroom: the agent's preflop play with scripted postflop play (poker/headroom.py)
+uv run python -m poker.headroom --agent runs/<run>/final.pt --opponents maxraise tag
 
 # Grid search for hyperparameter tuning
 uv run python grid_search.py --mode medium
