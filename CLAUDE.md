@@ -50,6 +50,11 @@ uv run python -m poker.runs summarize runs/<run>
 uv run python -m poker.runs compare runs/<run_a> runs/<run_b>
 uv run python -m poker.runs eval runs/<run> --opponents panel held-out   # re-benchmark a finished run
 
+# Q-value check: a model's action values vs exact rollouts against card-blind bots (poker/qcheck.py)
+uv run python -m poker.qcheck --agent runs/<run>/final.pt --opponent maxraise --spots 600 --rollouts 200
+# Headroom: the agent's preflop play with scripted postflop play (poker/headroom.py)
+uv run python -m poker.headroom --agent runs/<run>/final.pt --opponents maxraise tag
+
 # Grid search for hyperparameter tuning
 uv run python grid_search.py --mode medium
 ```
@@ -96,7 +101,10 @@ For detailed architecture information, see the README and code comments. Key are
 - Opponents: `poker/baseline_agents.py` (scripted bots), `poker/bot_families.py` (parameterized
   training families and the held-out panel), `poker/hud.py` (per-opponent stats across deals,
   read by the features)
-- Evaluation: `poker/benchmark.py`, `poker/diagnostics.py`, `poker/preflop_equity.py`; runs: `poker/runs.py`
+- Evaluation: `poker/benchmark.py`, `poker/diagnostics.py`, `poker/preflop_equity.py`, `poker/qcheck.py`
+  (Q values vs rollouts); runs: `poker/runs.py`
+- `poker/hand_strength.py`: vectorized hand evaluator (same order as `poker/hands.py`, ~50x faster)
+  and the sampled equity / hand-strength features (`VectorEnv.observe` batches them with `prefetch`)
   - The M1 panel (`DEFAULT_PANEL`) is also what the learner trains on, so always report the
     held-out panel (`HELD_OUT_PANEL`) next to it
 

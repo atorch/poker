@@ -20,6 +20,11 @@ Everything is from the point of view of `seat` (normally the player to act):
   aggression, fold-to-bet and the equity of the hands they showed down, shrunk toward priors).
   Without a HUD (state.hud is None, or the opponent isn't in it) the block reads as an unseen
   opponent.
+- (version 3) hand strength against random hands (poker.hand_strength): the equity against the
+  active opponents (1 or 2) holding random hands, and the share of one random opponent's
+  holdings that the hand beats now (estimated from 128 samples; preflop they are the preflop
+  equities against the active opponents and against one opponent). The made-hand category
+  doesn't say how often a hand wins on this board, which decides calls against wide ranges.
 
 Padding to MAX_PLAYERS means 2..MAX_PLAYERS-player games share one layout.
 
@@ -31,12 +36,13 @@ from functools import lru_cache
 import numpy as np
 
 from poker.cards import FULL_DECK, card_index
+from poker.hand_strength import strength_features
 from poker.hands import HandCategory, best_hand_strength, hand_category, made_hand_category
 from poker.hud import EMPTY_HUD, HUD_FIELDS
 from poker.preflop_equity import preflop_equity
 from poker.state import GameStage
 
-FEATURE_VERSION = 2
+FEATURE_VERSION = 3
 MAX_PLAYERS = 6
 MONEY_SCALE = 10.0  # in big blinds
 
@@ -57,6 +63,8 @@ LAYOUT = (
 )
 N_FEATURES_V1 = sum(size for _, size in LAYOUT)
 LAYOUT += [(f"opponent{i + 1}_hud_{field}", 1) for i in range(MAX_PLAYERS - 1) for field in HUD_FIELDS]
+N_FEATURES_V2 = sum(size for _, size in LAYOUT)
+LAYOUT += [("equity_vs_random", 1), ("hand_strength_now", 1)]
 
 OFFSETS = {}
 _offset = 0
@@ -64,7 +72,7 @@ for _name, _size in LAYOUT:
     OFFSETS[_name] = _offset
     _offset += _size
 N_FEATURES = _offset
-FEATURES_BY_VERSION = {1: N_FEATURES_V1, 2: N_FEATURES}
+FEATURES_BY_VERSION = {1: N_FEATURES_V1, 2: N_FEATURES_V2, 3: N_FEATURES}
 FEATURE_NAMES = [name if size == 1 else f"{name}_{i}" for name, size in LAYOUT for i in range(size)]
 
 
@@ -78,6 +86,15 @@ def _made_hand(hole_key, board_key):
     else:
         category = HandCategory.PAIR if hole[0].rank == hole[1].rank else HandCategory.HIGH_CARD
     return category, category > made_hand_category(board)
+
+
+def strength_spot(state, seat):
+    """(hole ids, board ids, opponents) that the hand-strength features of `seat` need, or None preflop."""
+    if not state.public_cards:
+        return None
+    n_active_opponents = sum(1 for p in range(state.n_players) if p != seat and not state.has_folded[p])
+    return ([card_index(card) for card in state.hole_cards[seat]], [card_index(card) for card in state.public_cards],
+            min(2, max(1, n_active_opponents)))
 
 
 def encode(state, seat, out=None):
@@ -116,6 +133,12 @@ def encode(state, seat, out=None):
     features[OFFSETS["improves_board"]] = improves
     n_active_opponents = len(active_players) - (1 if active[seat] else 0)
     features[OFFSETS["preflop_equity"]] = preflop_equity(hole, n_opponents=min(2, max(1, n_active_opponents)))
+    if board_key:
+        equity, strength = strength_features(hole_key, board_key, min(2, max(1, n_active_opponents)))
+    else:
+        equity, strength = features[OFFSETS["preflop_equity"]], preflop_equity(hole, n_opponents=1)
+    features[OFFSETS["equity_vs_random"]] = equity
+    features[OFFSETS["hand_strength_now"]] = strength
 
     pot = state.total_bets()
     owed = max(committed_street[p] for p in active_players) - committed_street[seat]

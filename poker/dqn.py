@@ -136,7 +136,7 @@ class DealRecorder:
 
 
 class TransitionBuffer:
-    """A ring buffer of (features, head, reward, next features, next mask, next fold value, done)."""
+    """A ring buffer of (features, head, reward, next features, next mask, next fold value, done, return)."""
 
     def __init__(self, capacity, n_features=N_FEATURES):
         self.fields = {
@@ -147,6 +147,9 @@ class TransitionBuffer:
             "next_masks": np.zeros((capacity, N_HEADS), dtype=bool),
             "next_fold_values": np.zeros(capacity, dtype=np.float32),
             "dones": np.zeros(capacity, dtype=bool),
+            # Note: the deal's reward, i.e. the Monte-Carlo return (filled when the recorder holds
+            #  transitions until their deal ends; see TransitionRecorder)
+            "returns": np.zeros(capacity, dtype=np.float32),
         }
         self.capacity = capacity
         self.size = 0
@@ -172,19 +175,26 @@ class TransitionRecorder:
     Per-table pending decision, completed by the learner's next decision in the same deal
     (reward 0) or by the end of the deal (the deal's reward, done). Folds end the learner's deal
     with an exactly known value, so they are not stored.
+
+    With hold_until_done, completed transitions wait for their deal to end and carry its reward
+    as "returns" (for targets that mix in the Monte-Carlo return); otherwise they are released
+    as soon as they are complete.
     """
 
-    def __init__(self, n_tables):
+    def __init__(self, n_tables, hold_until_done=False):
         self.pending = [None] * n_tables
+        self.hold_until_done = hold_until_done
+        self.held = [[] for _ in range(n_tables)]
 
     def complete(self, batch):
         """Transitions into the new pending decisions in `batch` (call before record)."""
         transitions = []
         for i, pending in enumerate(self.pending):
             if pending is not None:
-                transitions.append({**pending, "rewards": 0.0, "next_features": batch["features"][i],
-                                    "next_masks": batch["masks"][i], "next_fold_values": batch["fold_values"][i],
-                                    "dones": False})
+                transition = {**pending, "rewards": 0.0, "next_features": batch["features"][i],
+                              "next_masks": batch["masks"][i], "next_fold_values": batch["fold_values"][i],
+                              "dones": False}
+                (self.held[i] if self.hold_until_done else transitions).append(transition)
                 self.pending[i] = None
         return transitions
 
@@ -196,8 +206,12 @@ class TransitionRecorder:
         """Terminal transitions for the deals that just ended."""
         transitions = []
         for i in np.flatnonzero(done):
+            for transition in self.held[i]:
+                transitions.append({**transition, "returns": float(rewards[i])})
+            self.held[i] = []
             if self.pending[i] is not None:
-                transitions.append({**self.pending[i], "rewards": float(rewards[i]), "dones": True})
+                transitions.append({**self.pending[i], "rewards": float(rewards[i]), "dones": True,
+                                    "returns": float(rewards[i])})
                 self.pending[i] = None
         return transitions
 
@@ -226,13 +240,15 @@ class Learner:
         self.optimizer.step()
         return loss.item()
 
-    def expected_sarsa_targets(self, batch, epsilon, double=False):
+    def expected_sarsa_targets(self, batch, epsilon, double=False, mc_mix=0.0):
         """
         reward + E[Q_target(next)] under epsilon-greedy over the legal next heads (0 if done).
 
         double=True picks the greedy next head with the online network and evaluates it with
         the target network (as in Double DQN), so noise in Q doesn't inflate the target through
-        the max.
+        the max. mc_mix > 0 mixes in the deal's actual reward (batch["returns"], as in "mixed
+        Monte Carlo" targets): (1 - mc_mix) * TD target + mc_mix * return, which cuts the bias
+        that bootstrapping carries back from later streets at the cost of more variance.
         """
         targets = batch["rewards"].astype(np.float32).copy()
         live = ~batch["dones"]
@@ -247,6 +263,8 @@ class Learner:
                 best = q.max(axis=1)
             mean = np.where(legal, q, 0.0).sum(axis=1) / legal.sum(axis=1)
             targets[live] += (1 - epsilon) * best + epsilon * mean
+        if mc_mix:
+            targets = (1 - mc_mix) * targets + mc_mix * batch["returns"].astype(np.float32)
         return targets
 
     @torch.no_grad()

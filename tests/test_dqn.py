@@ -10,7 +10,7 @@ import torch
 from poker.actions import Head, N_HEADS
 from poker.benchmark import run_benchmark
 from poker.dqn import (
-    DealRecorder, DQNAgent, Learner, QNetwork, ReplayBuffer, epsilon_greedy, full_q_values, load_agent,
+    DealRecorder, DQNAgent, Learner, QNetwork, ReplayBuffer, TransitionBuffer, epsilon_greedy, full_q_values, load_agent,
     load_network, save_model, softmax_policy,
 )
 from poker.features import N_FEATURES
@@ -134,6 +134,38 @@ def test_transition_recorder_links_decisions_within_a_deal():
     recorder.record(second, [Head.RAISE_1, Head.CHECK_CALL])
     transitions = recorder.finish(np.array([4.0, 0.0]), np.array([True, False]))
     assert len(transitions) == 1 and transitions[0]["rewards"] == 4.0 and transitions[0]["dones"]
+
+
+def test_held_transitions_wait_for_the_deal_and_carry_its_reward():
+    from poker.dqn import TransitionRecorder
+
+    recorder = TransitionRecorder(n_tables=1, hold_until_done=True)
+    masks = np.ones((1, N_HEADS), dtype=bool)
+    for step in range(3):
+        features = np.full((1, N_FEATURES), step, dtype=np.float32)
+        assert recorder.complete(batch_for(features, masks, np.zeros(1))) == []
+        recorder.record(features, [Head.CHECK_CALL])
+    transitions = recorder.finish(np.array([-2.0]), np.array([True]))
+    assert [t["features"][0] for t in transitions] == [0, 1, 2]
+    assert [t["dones"] for t in transitions] == [False, False, True]
+    assert all(t["returns"] == -2.0 for t in transitions)
+    buffer = TransitionBuffer(capacity=4)
+    buffer.add(transitions)
+    assert buffer.fields["returns"][:3].tolist() == [-2.0, -2.0, -2.0]
+
+
+def test_mc_mix_blends_the_td_target_with_the_return():
+    torch.manual_seed(0)
+    learner = Learner(hidden=(8,))
+    next_features = np.random.default_rng(0).random((2, N_FEATURES), dtype=np.float32)
+    batch = {"rewards": np.array([0.0, 3.0]), "next_features": next_features,
+             "next_masks": np.array([[True, True, True, False, False], [False] * 5]),
+             "next_fold_values": np.array([-1.0, 0.0]), "dones": np.array([False, True]),
+             "returns": np.array([5.0, 3.0])}
+    td = learner.expected_sarsa_targets(batch, epsilon=0.05)
+    assert learner.expected_sarsa_targets(batch, epsilon=0.05, mc_mix=1.0).tolist() == [5.0, 3.0]
+    mixed = learner.expected_sarsa_targets(batch, epsilon=0.05, mc_mix=0.25)
+    assert mixed[0] == pytest.approx(0.75 * td[0] + 0.25 * 5.0) and mixed[1] == pytest.approx(3.0)
 
 
 def test_expected_sarsa_targets():

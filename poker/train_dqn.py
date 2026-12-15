@@ -48,6 +48,7 @@ DEFAULTS = {
     "targets": "td",  # "td": Expected SARSA with a target network; "mc": regress toward the deal's reward
     "target_tau": 0.01,  # Polyak averaging rate of the target network (td only), per gradient step
     "double_q": False,  # td only: choose the greedy next head with the online network (Double DQN)
+    "mc_mix": 0.0,  # td only: target = (1 - mc_mix) * TD target + mc_mix * the deal's actual reward
     # Self-play league: every league_every decisions (0 = off) the current network is frozen and joins
     #  the opponents; the league_size most recent snapshots together make up league_fraction of draws
     "league_every": 0,
@@ -126,7 +127,8 @@ def train(config, name="dqn", root=RUNS_ROOT, print_fn=None):
     use_td = config["targets"] == "td"
     assert config["targets"] in ("mc", "td"), config["targets"]
     buffer = TransitionBuffer(config["buffer_size"]) if use_td else ReplayBuffer(config["buffer_size"])
-    recorder = TransitionRecorder(env.n_tables) if use_td else DealRecorder(env.n_tables)
+    recorder = (TransitionRecorder(env.n_tables, hold_until_done=config["mc_mix"] > 0) if use_td
+                else DealRecorder(env.n_tables))
 
     console_keys = ["loss", "reward_bb", "eps", "fold", "call", "raise", "q_mean", "dps"]
     with RunLogger(name, config, defaults=DEFAULTS, root=root, console_keys=console_keys, print_fn=print_fn) as run:
@@ -176,7 +178,8 @@ def train(config, name="dqn", root=RUNS_ROOT, print_fn=None):
             while len(buffer) >= config["min_buffer"] and steps < decisions * config["updates_per_decision"]:
                 if use_td:
                     sample = buffer.sample(config["batch_size"], rng)
-                    targets = learner.expected_sarsa_targets(sample, epsilon, double=config["double_q"])
+                    targets = learner.expected_sarsa_targets(sample, epsilon, double=config["double_q"],
+                                                             mc_mix=config["mc_mix"])
                     interval["losses"].append(learner.train_step(sample["features"], sample["heads"], targets))
                     learner.soft_update(config["target_tau"])
                 else:
